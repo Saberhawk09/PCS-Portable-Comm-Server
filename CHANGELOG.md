@@ -4,6 +4,18 @@ All notable user-facing PCS changes are recorded here.
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-13
+
+- Add optional enclosure fan control on Raspberry Pi 4 PWM1 with independent
+  tachometer monitoring. Existing installations require explicit hardware setup.
+- Add authenticated cooling status, supervised speed and stop tests, automatic
+  return to full duty, and a maximum cooling control.
+- Restore full cooling on invalid tach data, confirmed fan faults, and
+  controller failures. Log confirmed fan faults and integrate them with PCS alerts.
+- Keep external probes and automatic thermal profiles gated pending hardware
+  qualification. Document the GNSS timing event under load, the reduced polling
+  cadence, and remaining field checks.
+
 ## [2.5.2] - 2026-11-17
 
 - Close GNSS reliability qualification with explicit capability states, observed

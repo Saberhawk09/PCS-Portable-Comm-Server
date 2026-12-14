@@ -1086,6 +1086,8 @@ ensure_executable "scripts/setup-gpio-lcd.sh"
 ensure_executable "scripts/setup-gpio-leds.sh"
 ensure_executable "scripts/setup-gpio-stats.sh"
 ensure_executable "scripts/setup-gpio-fan.sh"
+ensure_executable "scripts/setup-pcs-cooling.py"
+ensure_executable "scripts/pcs_cooling.py"
 ensure_executable "scripts/setup-power-audio.sh"
 ensure_executable "scripts/pcs_power_monitor.py"
 ensure_executable "scripts/pcs_buzzer.py"
@@ -1125,6 +1127,7 @@ prefer_installer_wifi_route() {
 
 prefer_installer_wifi_route
 run_step "Install dependencies" "PCS_DEFER_MODEMMANAGER_START=1 ./scripts/install-dependencies.sh"
+run_step "Install dormant enclosure cooling support" "sudo python3 ./scripts/setup-pcs-cooling.py --install"
 
 run_step "Configure client LAN/AP handoff on eth0" "./scripts/setup-router-wan-share.sh"
 

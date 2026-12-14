@@ -8,6 +8,7 @@ UNIT_SOURCE="${REPO_DIR}/systemd/pcs-gpio-fan.service"
 DRIVER_TARGET="/usr/local/sbin/pcs-gpio"
 UNIT_TARGET="/etc/systemd/system/pcs-gpio-fan.service"
 PWM_OVERLAY="dtoverlay=pwm,pin=18,func=2"
+DUAL_PWM_OVERLAY="dtoverlay=pwm-2chan,pin=18,func=2,pin2=19,func2=2"
 
 if [[ -f /boot/firmware/config.txt ]]; then
     BOOT_CONFIG="/boot/firmware/config.txt"
@@ -37,6 +38,7 @@ check_state() {
             && echo "Onboard analog audio: disabled for PWM0" \
             || echo "Onboard analog audio: not disabled"
         grep -Fqx "${PWM_OVERLAY}" "${BOOT_CONFIG}" \
+            || grep -Fqx "${DUAL_PWM_OVERLAY}" "${BOOT_CONFIG}" \
             && echo "GPIO18 PWM0 overlay: configured" \
             || echo "GPIO18 PWM0 overlay: missing"
     fi
@@ -78,7 +80,7 @@ install_service() {
         exit 1
     fi
     conflicting_pwm="$(grep -E '^dtoverlay=pwm(-2chan)?(,|$)' "${BOOT_CONFIG}" \
-        | grep -Fvx "${PWM_OVERLAY}" || true)"
+        | grep -Fvx "${PWM_OVERLAY}" | grep -Fvx "${DUAL_PWM_OVERLAY}" || true)"
     if [[ -n "${conflicting_pwm}" ]]; then
         echo "ERROR: A conflicting hardware PWM overlay is already configured:"
         echo "${conflicting_pwm}"
@@ -91,7 +93,9 @@ install_service() {
     append_boot_line ""
     append_boot_line "# PCS GPIO18 hardware PWM fan control"
     append_boot_line "dtparam=audio=off"
-    append_boot_line "${PWM_OVERLAY}"
+    if ! grep -Fqx "${DUAL_PWM_OVERLAY}" "${BOOT_CONFIG}"; then
+        append_boot_line "${PWM_OVERLAY}"
+    fi
 
     sudo install -d -o root -g root -m 0755 /usr/local/lib/pcs
     sudo install -o root -g root -m 0644 "${REPO_DIR}/scripts/pcs_network_clients.py" /usr/local/lib/pcs/pcs_network_clients.py

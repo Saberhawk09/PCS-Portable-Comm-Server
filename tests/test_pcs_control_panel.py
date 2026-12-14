@@ -587,6 +587,37 @@ class RouteSecurityTests(unittest.TestCase):
             self.assertEqual(json.loads(run.call_args.kwargs["input"]), {"dc_source": "power_supply", "battery_capacity_wh": 500})
             self.assertEqual(run.call_args.args[0], ["sudo", "-n", "/usr/local/sbin/pcs-power-monitor", "set-session"])
 
+    def test_cooling_requires_authentication_csrf_and_fixed_helper(self):
+        with mock.patch.object(pcs, 'cooling_request', return_value={}) as helper:
+            for method in ('GET', 'HEAD', 'POST'):
+                status, _, _ = self.request(method, '/admin/cooling',
+                    urlencode({'operation':'mode','mode':'maximum'}) if method == 'POST' else None,
+                    {'Content-Type':'application/x-www-form-urlencoded'})
+                self.assertEqual(status,303)
+            helper.assert_not_called()
+            cookie = self.login()
+            headers = {'Cookie':cookie,'Content-Type':'application/x-www-form-urlencoded'}
+            status, _, page = self.request('GET','/admin/cooling',headers=headers)
+            self.assertEqual(status,200)
+            csrf = re.search(r'name="csrf" value="([^"]+)"',page).group(1)
+            helper.reset_mock()
+            status, _, _ = self.request('POST','/admin/cooling',urlencode({'operation':'mode','mode':'maximum','csrf':'bad'}),headers)
+            self.assertEqual(status,403)
+            helper.assert_not_called()
+            status, _, _ = self.request('POST','/admin/cooling',urlencode({'operation':'mode','mode':'maximum','csrf':csrf}),headers)
+            self.assertEqual(status,303)
+            helper.assert_called_once_with({'operation':'mode','mode':'maximum'})
+
+    def test_cooling_page_escapes_names_and_disables_unqualified_silent(self):
+        page = pcs.render_cooling_page({'config':{'sensors':[]},'status':{'warnings':['<script>fault</script>']}},'csrf').decode()
+        self.assertIn('&lt;script&gt;fault&lt;/script&gt;',page)
+        self.assertIn('value="silent" disabled',page)
+        self.assertIn('value="quiet" disabled',page)
+        self.assertIn('value="stop-test"',page)
+        self.assertIn('value="manual"',page)
+        self.assertIn('Restore maximum cooling now',page)
+        self.assertIn('method="POST"',page)
+
     def test_detailed_diagnostics_are_separate_and_authenticated(self):
         status, headers, _ = self.request("GET", "/admin/details")
         self.assertEqual(status, 303)

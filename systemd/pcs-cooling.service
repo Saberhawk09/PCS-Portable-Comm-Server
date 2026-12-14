@@ -1,0 +1,32 @@
+[Unit]
+Description=PCS enclosure cooling and thermal protection
+After=local-fs.target
+Wants=pcs-modem-temperature.service pcs-cooling-guard.timer
+ConditionPathExists=/etc/pcs/cooling-interface.json
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+User=root
+ExecStart=/usr/bin/python3 /usr/local/sbin/pcs-cooling run
+ExecStopPost=-/usr/bin/python3 /usr/local/sbin/pcs-cooling failsafe
+Restart=on-failure
+RestartSec=2
+WatchdogSec=15
+TimeoutStartSec=15
+TimeoutStopSec=5
+RuntimeDirectory=pcs-cooling
+RuntimeDirectoryPreserve=yes
+WorkingDirectory=/run/pcs-cooling
+UMask=0022
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=/run/pcs-cooling /sys/class/pwm /sys/devices /var/log/pcs
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

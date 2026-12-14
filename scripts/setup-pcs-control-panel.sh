@@ -94,6 +94,7 @@ sudo rm -rf -- "${REMOVED_STANDBY_DIR}"
 echo "Installing root-owned PCS web action dispatcher..."
 sudo install -o root -g root -m 0755 "${DISPATCHER_SRC}" "${DISPATCHER_DST}"
 sudo install -d -o root -g root -m 0755 /usr/local/lib/pcs
+sudo python3 "${REPO_DIR}/scripts/setup-pcs-cooling.py" --install
 sudo install -o root -g root -m 0644 "${NETWORK_CLIENTS_SRC}" /usr/local/lib/pcs/pcs_network_clients.py
 sudo install -o root -g root -m 0644 "${REPO_DIR}/scripts/pcs_location.py" /usr/local/lib/pcs/pcs_location.py
 sudo install -o root -g root -m 0755 "${REPO_DIR}/scripts/pcs_location.py" /usr/local/sbin/pcs-location
@@ -114,6 +115,7 @@ pi ALL=(root) NOPASSWD: ${PASSWORD_HELPER_DST} --change-from-stdin
 pi ALL=(root) NOPASSWD: ${BACKUP_CONFIG_HELPER_DST} show, ${BACKUP_CONFIG_HELPER_DST} set-from-stdin
 pi ALL=(root) NOPASSWD: /usr/local/sbin/pcs-location show, /usr/local/sbin/pcs-location set-from-stdin
 pi ALL=(root) NOPASSWD: /usr/local/sbin/pcs-power-monitor set-session
+pi ALL=(root) NOPASSWD: /usr/local/sbin/pcs-cooling web-status, /usr/local/sbin/pcs-cooling web-update
 EOF
 chmod 0600 "${SUDOERS_TEMP}"
 sudo visudo -cf "${SUDOERS_TEMP}"

@@ -1,0 +1,18 @@
+[Unit]
+Description=Independent PCS enclosure cooling supervisor
+After=local-fs.target
+ConditionPathExists=/etc/pcs/cooling-interface.json
+
+[Service]
+Type=oneshot
+User=root
+RuntimeDirectory=pcs-cooling
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 /usr/local/sbin/pcs-cooling guard
+TimeoutStartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/run/pcs-cooling /sys/class/pwm /sys/devices
+RestrictAddressFamilies=AF_UNIX

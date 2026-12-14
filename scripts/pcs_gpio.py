@@ -574,6 +574,7 @@ class MatrixHealthSnapshot:
     router_online: bool | None = None
     power: PowerSnapshot | None = None
     aprs_agent_expected: bool = False
+    cooling_warning: bool = False
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -585,6 +586,7 @@ class MatrixHealthSnapshot:
             "router_online": self.router_online,
             "power": self.power.as_dict() if self.power is not None else None,
             "aprs_agent_expected": self.aprs_agent_expected,
+            "cooling_warning": self.cooling_warning,
         }
 
 
@@ -1611,7 +1613,16 @@ def collect_matrix_health() -> MatrixHealthSnapshot:
         router_online=read_router_online(),
         power=read_power_status(),
         aprs_agent_expected=read_aprs_agent_expected(),
+        cooling_warning=read_cooling_warning(),
     )
+
+
+def read_cooling_warning() -> bool:
+    try:
+        from pcs_cooling import dashboard_summary
+        return dashboard_summary()['status'] == 'warn'
+    except ImportError:
+        return False
 
 
 class IndicatorGrace:
@@ -1636,6 +1647,8 @@ class IndicatorGrace:
 
 def matrix_alerts(snapshot: MatrixHealthSnapshot) -> tuple[MatrixAlert, ...]:
     alerts: list[MatrixAlert] = []
+    if snapshot.cooling_warning:
+        alerts.append(MatrixAlert('cooling', 'critical', DEGREE_C_ICON))
     if snapshot.stats.aprs_status not in {None, "ok"} or (
         snapshot.aprs_agent_expected and snapshot.stats.aprs_status != "ok"
     ):
@@ -1688,7 +1701,9 @@ def write_buzzer_health(
         "version": 1,
         "updated_at_epoch": int(time.time()),
         "health": snapshot.as_dict(),
-        "alerts": [alert.as_dict() for alert in alerts],
+        # The buzzer reads the cooling fault snapshot separately so it can
+        # announce each incident once and log the measurements that caused it.
+        "alerts": [alert.as_dict() for alert in alerts if alert.name != 'cooling'],
     }
     temporary_name: str | None = None
     try:
@@ -1748,6 +1763,8 @@ def led_status_indicators(snapshot: MatrixHealthSnapshot) -> tuple[LedIndicator,
         snapshot.aprs_agent_expected and snapshot.stats.aprs_status != "ok"
     ):
         services = ("aprs_error", LED_CRITICAL)
+    elif snapshot.cooling_warning:
+        services = ('cooling_fault', LED_CRITICAL)
     elif snapshot.failed_services is None:
         services = ("unknown", LED_UNKNOWN)
     elif snapshot.failed_services > 0:

@@ -9,6 +9,30 @@ import subprocess
 import signal
 import tempfile
 import time
+import sys
+sys.path.append('/usr/local/lib/pcs')
+
+
+def add_cooling(data, public):
+    # Snapshot writer only: HTTP handlers never collect temperatures or GPIO.
+    try:
+        from pcs_cooling import dashboard_summary
+    except ImportError:
+        return
+    summary = dashboard_summary()
+    data['cooling'] = summary
+    if summary['status'] == 'warn':
+        data.setdefault('alerts', []).append(dict(severity='warn', component='Cooling',
+            message='Cooling requires attention; inspect Cooling & Thermal Management.'))
+        if data.get('overall') == 'ok':
+            data['overall'] = 'warn'
+    if not public:
+        data.setdefault('cards', []).append(dict(id='cooling', title='Cooling & Thermal Management',
+            status=summary['status'], summary=summary['state'], items=[
+                dict(label='Mode', value=summary['mode']),
+                dict(label='Fan duty', value=summary['duty_percent']),
+                dict(label='Fan 1 RPM', value=summary['fan1_rpm']),
+                dict(label='Fan 2 RPM', value=summary['fan2_rpm'])]))
 
 RUNTIME = Path('/run/pcs-dashboard')
 DISPATCHER = '/usr/local/sbin/pcs-web-action'
@@ -95,6 +119,7 @@ def collect_once(runtime=RUNTIME, dispatcher=DISPATCHER):
             data = json.loads(collect_output([dispatcher, action]))
             if not isinstance(data, dict) or not isinstance(data.get('generated_at'), str):
                 raise ValueError('invalid collector output')
+            add_cooling(data, public)
             atomic_write(runtime / ('public.json' if public else 'admin.json'),
                          {'collected_monotonic': started, 'data': data})
             print(f'{"public" if public else "admin"} collection seconds={time.monotonic() - started:.3f}', flush=True)
