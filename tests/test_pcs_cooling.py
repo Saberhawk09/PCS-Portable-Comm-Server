@@ -39,7 +39,8 @@ class PolicyTests(unittest.TestCase):
         self.engine = cooling.Controller()
 
     def step(self, now, rpms=(1700, 1700), **temps):
-        return self.engine.step(self.c, readings(self.c, now, **temps), rpms, now)
+        return self.engine.step(self.c, readings(self.c, now, **temps),
+                                dict(monotonic=now, elapsed=0, rpm=rpms), now)
 
     def cool(self):
         for now in range(0, 40, 2):
@@ -93,13 +94,13 @@ class PolicyTests(unittest.TestCase):
             self.cool()
             r = readings(self.c, 40)
             r['brick']['value_c'] = invalid
-            value = self.engine.step(self.c, r, [1700, 1700], 40)
+            value = self.engine.step(self.c, r, None, 40)
             self.assertEqual(value['duty_percent'], 100)
             self.assertIsNone(value['temperatures']['brick']['value_c'])
         for timestamp in (0, 1000):
             r = readings(self.c, 40)
             r['cpu']['monotonic'] = timestamp
-            self.assertEqual(self.engine.step(self.c, r, [1700,1700],40)['duty_percent'],100)
+            self.assertEqual(self.engine.step(self.c, r, None, 40)['duty_percent'],100)
 
     def test_all_profiles_respect_a_cooler_probes_emergency_limit(self):
         for mode in cooling.PROFILES:
@@ -149,10 +150,57 @@ class PolicyTests(unittest.TestCase):
 
     def test_missing_tach_is_failure_but_startup_is_graced(self):
         self.assertEqual(self.step(0,rpms=[None,0])['fans'][0]['state'],'starting')
-        for now in range(2,18,2):
+        for now in range(2, 24, 2):
             value = self.step(now,rpms=[None,1700])
         self.assertEqual(value['fans'][0]['state'],'failed')
         self.assertEqual(value['duty_percent'],100)
+
+    def test_one_rejected_tach_window_does_not_raise_duty(self):
+        self.cool()
+        for now in range(40, 50):
+            result = self.engine.step(self.c, readings(self.c, now),
+                                      dict(monotonic=40, elapsed=5, rpm=[None, None]), now)
+            self.assertEqual(result['duty_percent'], 20)
+            self.assertEqual(result['fans'][0]['state'], 'tach unavailable')
+        result = self.step(50, rpms=[378, 384])
+        self.assertEqual(result['state'], 'running')
+        self.assertFalse(result['warnings'])
+
+    def test_one_low_window_is_not_counted_twice_and_recovery_needs_new_evidence(self):
+        self.cool()
+        # Both windows reflect a real low-speed fault, rather than a brief gap.
+        for now in range(40, 50):
+            result = self.engine.step(self.c, readings(self.c, now),
+                                      dict(monotonic=40, elapsed=5, rpm=[0, 384]), now)
+            self.assertEqual(result['duty_percent'], 20)
+        self.assertEqual(self.step(50, rpms=[0, 384])['duty_percent'], 100)
+        for now in range(60, 72):
+            result = self.engine.step(self.c, readings(self.c, now),
+                                      dict(monotonic=60, elapsed=5, rpm=[1690, 1680]), now)
+            self.assertEqual(result['fans'][0]['state'], 'failed')
+        self.assertEqual(self.step(72)['fans'][0]['state'], 'running')
+
+    def test_tach_window_from_low_duty_survives_thermal_ramp(self):
+        self.cool()
+        self.assertEqual(self.step(40, brick=65, rpms=[378, 384])['duty_percent'], 100)
+        # This window contains the old 20% duty and should use its lower RPM threshold.
+        mixed = dict(monotonic=42, elapsed=5, rpm=[378, 384])
+        for now in range(42, 50):
+            value = self.engine.step(self.c, readings(self.c, now), mixed, now)
+        self.assertFalse(value['warnings'])
+        self.assertEqual(value['fans'][0]['state'], 'running')
+
+    def test_critical_read_error_resets_shutdown_timer_but_retains_full_cooling(self):
+        self.c.update(allow_shutdown=True, critical_validated=True, shutdown_seconds=30, stale_seconds=60)
+        next(sensor for sensor in self.c['sensors'] if sensor['id'] == 'brick')['critical_c'] = 80
+        self.step(0, brick=90)
+        sample = readings(self.c, 0, brick=90)['brick']
+        for now in range(1, 32):
+            current = readings(self.c, now)
+            current['brick'] = dict(sample, read_error=True)
+            result = self.engine.step(self.c, current, None, now)
+            self.assertEqual(result['duty_percent'], 100)
+            self.assertFalse(result['shutdown'])
 
     def test_unexpected_rotation_debounced_during_intentional_stop(self):
         self.c.update(mode='silent',passive_validated=True)
@@ -225,10 +273,10 @@ class SensorAndConfigTests(unittest.TestCase):
 
     def test_stuck_probe_read_does_not_block_policy(self):
         entered, release = threading.Event(), threading.Event()
-        def stuck(*args):
+        def stuck(config, now, boot):
             entered.set()
             release.wait(2)
-            return {}
+            return {config['sensors'][0]['id']: dict(value_c=None, monotonic=now, valid=False)}
         c = commissioned()
         with mock.patch.object(cooling,'collect_temperatures',side_effect=stuck):
             sampler = cooling.ProbeSampler(c,'test')
@@ -237,7 +285,7 @@ class SensorAndConfigTests(unittest.TestCase):
                 start = time.monotonic()
                 value = sampler.sample(c)
                 self.assertLess(time.monotonic()-start,0.1)
-                result = cooling.Controller().step(c,value,[1700,1700],1)
+                result = cooling.Controller().step(c, value, None, 1)
                 self.assertEqual(result['duty_percent'],100)
             finally:
                 release.set()
@@ -324,6 +372,26 @@ class SensorAndConfigTests(unittest.TestCase):
 
 
 class InterimFanTests(unittest.TestCase):
+    def test_probe_crc_error_keeps_original_sample_until_it_expires(self):
+        config = cooling.defaults()
+        sensor = next(s for s in config['sensors'] if s['id'] == 'brick')
+        config['sensors'] = [sensor]
+        sampler = cooling.ProbeSampler.__new__(cooling.ProbeSampler)
+        sampler.config, sampler.boot = config, 'fixture'
+        sampler.lock, sampler.generation, sampler.readings = threading.Lock(), 0, {}
+        sampler.stop = mock.Mock()
+        sampler.stop.is_set.side_effect = [False, False, False, False, True]
+        samples = [
+            {'brick': dict(value_c=31, monotonic=100, valid=True)},
+            {'brick': dict(value_c=None, monotonic=110, valid=False)},
+        ]
+        with mock.patch.object(cooling, 'collect_temperatures', side_effect=samples):
+            sampler._run()
+        reading = sampler.sample(config)['brick']
+        self.assertEqual(reading, dict(value_c=31, monotonic=100, valid=True, read_error=True))
+        self.assertEqual(cooling.temperature_status(sensor, reading, 113, 15)['value_c'], 31)
+        self.assertIsNone(cooling.temperature_status(sensor, reading, 116, 15)['value_c'])
+
     def test_interim_service_publishes_full_duty_before_ready_without_probes(self):
         from contextlib import nullcontext
         cfg = dict(cooling.defaults(), enabled=True, interface_validated=True)

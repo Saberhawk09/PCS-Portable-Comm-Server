@@ -7,6 +7,7 @@ snapshot. The independent guard can force PWM1 full without the controller.
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import copy
 from contextlib import contextmanager
 import json
@@ -36,6 +37,11 @@ LEGACY_MODES = {'automatic': 'standard', 'quiet': 'silent', 'maximum': 'full'}
 PUBLIC_TEMPERATURES = ('ambient', 'converter', 'brick', 'cpu', 'modem')
 MANUAL_PATH = RUNTIME / 'manual.json'
 WINDOW_SECONDS = 5
+TACH_IDLE_SECONDS = 5
+TACH_SETTLE_SECONDS = 2
+# Allow one rejected window, but force full cooling if neither of the next
+# two windows supplies usable RPM. Keep the existing sampling cadence.
+TACH_EVIDENCE_TIMEOUT = 2 * (WINDOW_SECONDS + TACH_IDLE_SECONDS) + 2
 MAX_MANUAL_SECONDS = 90
 MAX_STOP_SECONDS = 20
 ROM = re.compile(r'28-[0-9a-f]{12}')
@@ -340,10 +346,15 @@ class ProbeSampler:
                 if sensor['kind'] != 'w1' or not sensor['enabled']:
                     continue
                 one = dict(config, sensors=[sensor])
-                value = collect_temperatures(one, time.monotonic(), self.boot)
+                reading = collect_temperatures(one, time.monotonic(), self.boot)[sensor['id']]
                 with self.lock:
+                    # Keep the original timestamp. A transient CRC or I/O
+                    # error cannot replace a good reading or extend its life.
                     if generation == self.generation:
-                        self.readings.update(value)
+                        if reading['valid']:
+                            self.readings[sensor['id']] = reading
+                        elif sensor['id'] in self.readings:
+                            self.readings[sensor['id']]['read_error'] = True
             self.stop.wait(1)
 
     def sample(self, config):
@@ -383,10 +394,78 @@ class Controller:
         self.failed = {index for index in failed if index in (0,1)}
         self.critical_since = {}
         self.shutdown_requested = False
+        self.last_tach_window = None
+        self.last_usable_tach = {}
+        self.duty_history = deque()
+        self.stopped_since = None
+        self.unexpected_rotation = set()
 
-    def step(self, c, readings, rpms, now, test=False):
+    def window_duty(self, end, elapsed):
+        """Lowest commanded duty during the measurement and spin-up margin."""
+        beginning = end - elapsed - TACH_SETTLE_SECONDS
+        commands = []
+        for stamp, duty in reversed(self.duty_history):
+            if stamp <= end:
+                commands.append(duty)
+                if stamp <= beginning:
+                    break
+        return min(commands, default=self.duty)
+
+    def fan_status(self, c, measurement, now):
+        stamp = measurement['monotonic'] if measurement else None
+        new_window = stamp is not None and (self.last_tach_window is None or stamp > self.last_tach_window)
+        window_start = stamp - measurement.get('elapsed', WINDOW_SECONDS) if new_window else None
+        measured_duty = self.window_duty(stamp, measurement.get('elapsed', WINDOW_SECONDS)) if new_window else None
+        if new_window:
+            self.last_tach_window = stamp
+
+        grace = self.running_since is not None and now - self.running_since < c['startup_grace_seconds']
+        fans = []
+        for index, raw in enumerate(measurement['rpm'] if measurement else (None, None)):
+            try:
+                rpm = number(raw, 0, 4000)
+            except ValueError:
+                rpm = None
+
+            if self.duty > 0:
+                self.unexpected_rotation.discard(index)
+                self.bad_since.pop(('rotation', index), None)
+                if new_window and rpm is not None and measured_duty > 0 and window_start >= self.running_since:
+                    self.last_usable_tach[index] = stamp
+                    if not grace:
+                        if rpm < expected_rpm(measured_duty) * c['minimum_rpm_fraction']:
+                            self.good_since.pop(index, None)
+                            if stamp - self.bad_since.setdefault(index, stamp) >= c['fault_debounce_seconds']:
+                                self.failed.add(index)
+                        else:
+                            self.bad_since.pop(index, None)
+                            if stamp - self.good_since.setdefault(index, stamp) >= c['recovery_seconds']:
+                                self.failed.discard(index)
+                # An isolated scheduling gap remains unknown. Stale or absent
+                # tach data cannot leave the controller at reduced duty.
+                if now - self.last_usable_tach.get(index, self.running_since) >= TACH_EVIDENCE_TIMEOUT:
+                    self.failed.add(index)
+                    self.good_since.pop(index, None)
+                    self.bad_since.pop(index, None)
+            elif new_window and rpm is not None and window_start >= self.stopped_since + TACH_SETTLE_SECONDS:
+                key = ('rotation', index)
+                if rpm > 150:
+                    if stamp - self.bad_since.setdefault(key, stamp) >= c['fault_debounce_seconds']:
+                        self.unexpected_rotation.add(index)
+                else:
+                    self.bad_since.pop(key, None)
+                    self.unexpected_rotation.discard(index)
+
+            state = ('failed' if index in self.failed else 'starting' if grace else
+                     'unexpected rotation' if index in self.unexpected_rotation else
+                     'stopped' if self.duty == 0 else 'tach unavailable' if rpm is None else 'running')
+            fans.append(dict(rpm=rpm, state=state))
+        return fans
+
+    def step(self, c, readings, measurement, now, test=False):
         if self.started is None:
             self.started = self.running_since = now
+            self.duty_history.append((now, self.duty))
         dt = 0 if self.last is None else max(0, min(now-self.last, 5))
         self.last = now
         warnings, temperatures, demands, enclosure_values = [], {}, {}, {}
@@ -394,7 +473,8 @@ class Controller:
         for s in c['sensors']:
             if not s['enabled']:
                 continue
-            reading = temperature_status(s, readings.get(s['id'], {}), now, c['stale_seconds'])
+            sample = readings.get(s['id'], {})
+            reading = temperature_status(s, sample, now, c['stale_seconds'])
             temperatures[s['id']] = reading
             if s['kind'] == 'modem':
                 # The sealed EM7565 enclosure is cooled independently.
@@ -421,7 +501,7 @@ class Controller:
                 # Below emergency thresholds, select the hottest enclosure
                 # probe by measured temperature, with demand as a tie-breaker.
                 enclosure_values[s['id']] = value
-            if s['critical_c'] is not None and value >= s['critical_c']:
+            if s['critical_c'] is not None and value >= s['critical_c'] and not sample.get('read_error'):
                 self.critical_since.setdefault(s['id'], now)
                 warnings.append(s['id'] + ': critical temperature')
             else:
@@ -433,40 +513,9 @@ class Controller:
             for ident in enclosure_values.keys() - {hottest}:
                 del demands[ident]
 
-        fans = []
-        for index in range(2):
-            rpm = rpms[index] if index < len(rpms) else None
-            try:
-                rpm = number(rpm, 0, 4000)
-            except ValueError:
-                rpm = None
-            grace = self.running_since is not None and now-self.running_since < c['startup_grace_seconds']
-            bad = self.duty > 0 and (rpm is None or rpm < expected_rpm(self.duty)*c['minimum_rpm_fraction'])
-            if bad and not grace:
-                self.bad_since.setdefault(index, now)
-                self.good_since.pop(index, None)
-                if now-self.bad_since[index] >= c['fault_debounce_seconds']:
-                    self.failed.add(index)
-            else:
-                self.bad_since.pop(index, None)
-                # Recovery needs measured rotation while cooling is requested.
-                if not bad and self.duty > 0 and rpm is not None:
-                    self.good_since.setdefault(index, now)
-                    if now-self.good_since[index] >= c['recovery_seconds']:
-                        self.failed.discard(index)
-                else:
-                    self.good_since.pop(index, None)
-            unexpected = self.duty == 0 and rpm is not None and rpm > 150
-            if unexpected:
-                self.bad_since.setdefault(('rotation', index), now)
-            else:
-                self.bad_since.pop(('rotation', index), None)
-            unexpected = unexpected and now-self.bad_since[('rotation', index)] >= c['fault_debounce_seconds']
-            state = ('failed' if index in self.failed else 'starting' if self.duty > 0 and grace else
-                     'unexpected rotation' if unexpected else 'stopped' if self.duty == 0 else 'running')
-            if index in self.failed or unexpected:
-                warnings.append(f'Fan {index+1}: {state}')
-            fans.append(dict(rpm=rpm, state=state))
+        fans = self.fan_status(c, measurement, now)
+        warnings.extend(f'Fan {index}: {fan["state"]}' for index, fan in enumerate(fans, 1)
+                        if fan['state'] in ('failed', 'unexpected rotation'))
         controlling = max(demands, key=lambda ident: (demands[ident], ident == hottest), default=None)
         target = demands.get(controlling, 100)
         startup = now-self.started < c['startup_grace_seconds']
@@ -490,9 +539,18 @@ class Controller:
             # Do not linger in the undefined running range below minimum PWM.
             if 0 < duty < c['minimum_duty']:
                 duty = 0 if target == 0 else c['minimum_duty']
-        self.duty = duty
-        if duty == 0:
+        if duty == 0 and self.duty > 0:
+            self.stopped_since = now
             self.running_since = None
+            self.last_usable_tach.clear()
+            self.bad_since.clear()
+            self.good_since.clear()
+        if duty != self.duty:
+            self.duty_history.append((now, duty))
+        self.duty = duty
+        cutoff = now - TACH_EVIDENCE_TIMEOUT - WINDOW_SECONDS - TACH_SETTLE_SECONDS
+        while len(self.duty_history) > 1 and self.duty_history[1][0] <= cutoff:
+            self.duty_history.popleft()
         shutdown = (c['allow_shutdown'] and c['critical_validated'] and not self.shutdown_requested and
                     any(now-start >= c['shutdown_seconds'] for start in self.critical_since.values()))
         if shutdown:
@@ -568,7 +626,7 @@ class FallingEdges:
 
 class Tachometers:
     """Sample the two pulled-up inputs together without requesting interrupts."""
-    def __init__(self, idle_seconds=5):
+    def __init__(self, idle_seconds=TACH_IDLE_SECONDS):
         import lgpio
         self.gpio = lgpio
         self.handle = lgpio.gpiochip_open(0)
@@ -591,7 +649,7 @@ class Tachometers:
         with self.lock:
             self.latest = None
             self.generation += 1
-            self.idle_seconds = 1 if reduced_speed else 5
+            self.idle_seconds = 1 if reduced_speed else TACH_IDLE_SECONDS
             self.wake.set()
 
     def _window(self, generation):
@@ -654,10 +712,6 @@ class Tachometers:
         if value and 0 <= now-value['monotonic'] <= max_age:
             return value
         return None
-
-    def sample(self):
-        value = self.measurement(time.monotonic())
-        return value['rpm'] if value else [None, None]
 
     def close(self):
         self.stop.set()
@@ -848,7 +902,7 @@ def history_record(value):
     directory = Path('/var/log/pcs/cooling')
     directory.mkdir(parents=True, exist_ok=True)
     power = read_json(Path('/run/pcs-power-monitor/status.json'), {})
-    record = {k: value.get(k) for k in ('mode', 'duty_percent', 'fans', 'temperatures',
+    record = {k: value.get(k) for k in ('mode', 'duty_percent', 'fans', 'tachometer', 'temperatures',
                                       'thermal_override', 'warnings')}
     record['epoch'] = time.time()
     # Only correlate fresh power data from the same boot.
@@ -916,8 +970,10 @@ def run():
                     readings.update(probe_readings)
                     test = read_json(RUNTIME/'test.json', {})
                     testing = fresh(test, now, boot, 60) and now < test.get('until', 0)
-                    value = controller.step(c, readings, tach.sample(), now, testing)
+                    measurement = tach.measurement(now)
+                    value = controller.step(c, readings, measurement, now, testing)
                     value.update(external_temperature='commissioned', service_health='running', test_active=testing)
+                    value['tachometer'] = measurement or {}
                 else:
                     temperatures = {
                         s['id']: temperature_status(s, readings.get(s['id'], {}), now, c['stale_seconds'])
@@ -951,6 +1007,7 @@ def run():
                     print('Cooling state: '+json.dumps(dict(
                         epoch=time.time(), state=value['state'], warnings=value['warnings'],
                         duty_percent=value['duty_percent'], fans=value['fans'],
+                        tachometer=value.get('tachometer', {}),
                         faults=value.get('cooling_faults', []))), flush=True)
                     previous = key
                 if now-last_history >= 60:
@@ -1067,7 +1124,7 @@ def simulate():
             readings['brick']['value_c'] = 65
         if 70 <= now < 80:
             readings['ambient']['valid'] = False
-        records.append(controller.step(c, readings, [1700, 1700], now))
+        records.append(controller.step(c, readings, dict(monotonic=now, elapsed=2, rpm=[1700, 1700]), now))
     return dict(simulation=True, hardware_access=False, samples=records)
 
 

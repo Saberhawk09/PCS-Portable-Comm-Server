@@ -137,7 +137,9 @@ probe sampling thread prevents slow/stuck 1-Wire conversions blocking policy.
 Reads verify the kernel CRC result, independently recompute scratchpad CRC,
 compare scratchpad and `t=` values, and reject malformed, uninitialized 85 C,
 all-zero, out-of-range and known disconnect values. Stable valid temperatures
-are allowed; freshness describes the measurement, not whether it changed.
+are allowed. A failed read leaves the previous CRC-valid sample usable only
+until its original freshness deadline. A failed read also resets that probe's
+critical shutdown timer.
 
 The EM7565 sits in a sealed metal housing with its own heatsink. Its temperature
 is monitoring only and does not affect enclosure cooling, fan tests or
@@ -200,8 +202,13 @@ without claiming a fan stalled. A valid zero-pulse fault may indicate a
 stationary rotor or an open tach lead. Each confirmed incident can produce one buzzer
 warning, subject to mute and existing priorities. Playback logs the time,
 reason, fan, applied duty, RPM and sample rate. The web panel shows active
-faults. Adaptive operation uses the configured minimum RPM fraction and
-debounce times to detect underperformance.
+faults. Adaptive operation compares each distinct tachometer window with the
+lowest commanded PWM during the measurement and a two-second settling margin.
+A slow fan must be confirmed by fresh windows spanning the configured
+debounce interval. The same rule applies to recovery using its own interval.
+An isolated rejected window leaves RPM unavailable while normal control
+continues. Missing usable RPM for 22 seconds forces full cooling. Adaptive
+operation retains its five-second pause between windows.
 
 Sensor changes disarm passive and critical qualification. Silent then uses the
 running duty floor. Restoring defaults restores the provisional curves and

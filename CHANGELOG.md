@@ -4,6 +4,17 @@ All notable user-facing PCS changes are recorded here.
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-14
+
+- Stabilize automatic fan speed by evaluating distinct tachometer windows and
+  comparing RPM against the duty commanded during the measurement. One rejected
+  window no longer triggers a full-speed excursion. Sustained low or missing RPM
+  still forces full cooling.
+- Retain the last CRC-valid enclosure temperature until its original freshness
+  limit. Transient read errors leave the sample timestamp unchanged and reset
+  the protective-shutdown timer for that probe.
+- Include tachometer window diagnostics in automatic cooling status and history.
+
 ## [3.0.1] - 2026-12-14
 
 - Keep EM7565 temperature monitoring separate from enclosure cooling. An
