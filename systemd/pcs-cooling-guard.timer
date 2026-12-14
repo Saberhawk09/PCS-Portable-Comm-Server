@@ -1,0 +1,11 @@
+[Unit]
+Description=Check enclosure cooling independently every two seconds
+
+[Timer]
+OnBootSec=1
+OnUnitActiveSec=2
+AccuracySec=250ms
+Unit=pcs-cooling-guard.service
+
+[Install]
+WantedBy=timers.target

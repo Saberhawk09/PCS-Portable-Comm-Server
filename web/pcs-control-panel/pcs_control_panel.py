@@ -333,6 +333,7 @@ LOGIN_LIMITER = LoginLimiter()
 PUBLIC_CACHE = TimedCache(ttl=1)
 
 PUBLIC_FIELDS = {
+    'cooling': {'status', 'state', 'mode', 'duty_percent', 'fan1_rpm', 'fan2_rpm', 'thermal_override', 'warning_count'},
     "starlink": {'available', 'downlink_bps', 'uplink_bps', 'latency_ms', 'obstructed', 'sample_age_seconds', 'state', 'status', 'alerts_summary', 'configured', 'obstruction_percent', 'packet_loss_percent', 'uptime_seconds'},
     "system": {"status", "uptime", "local_time", "cpu_temperature", "cpu_load", "memory_used", "root_storage_used"},
     "network": {"status", "offline", "lan_gateway", "openwrt_online", "openwrt_url", "internet_available", "ip_internet_available", "dns_available", "uplink_type", "connected_client_count", "ap_client_count", "uplinks", "usage", "usage_summary"},
@@ -1058,7 +1059,11 @@ def render_overview(data: dict, controls: dict | None = None) -> str:
         ('Radio services','Packet, mesh and local hotspot',row('APRS','aprs','aprsDetail')+row('Meshtastic','mesh','meshDetail')+row('Pi-Star','pistar'), 'radio'),
         ('Power distribution','Measured branches · source-dependent totals', ''.join(row(title,key) for title,key in [('PCS input','inputPower'),('12V rail','rail12OnlyPower'),('5V rail','rail5Power'),('Starlink passthrough','starlinkPower')]), 'power'),
         ('Storage & time','Field files, backup and time reference',row('PCS-Share available','primaryState')+row('PCS-Backup available','backupState')+row('Last backup','backupAge')+row('Time reference','timeSource'), 'storage')]
-    return '<div class="overview-kpis">'+kpis+'</div><h2 class="subsystems-title">Subsystems</h2><div class="subsystem-grid">'+''.join(
+    cooling = data.get('cooling', {})
+    cooling_summary = '<section class="cooling-summary" aria-label="Enclosure cooling"><a href="/admin/cooling">Cooling &amp; Thermal Management</a>' + ''.join(
+        f'<span>{label}: <strong data-value="cooling.{key}">{esc(cooling.get(key) if cooling.get(key) is not None else "Unavailable")}</strong></span>'
+        for label, key in [('State', 'state'), ('Mode', 'mode'), ('Duty (%)', 'duty_percent'), ('Fan 1 RPM', 'fan1_rpm'), ('Fan 2 RPM', 'fan2_rpm'), ('Override', 'thermal_override')]) + '</section>'
+    return '<div class="overview-kpis">'+kpis+'</div>'+cooling_summary+'<h2 class="subsystems-title">Subsystems</h2><div class="subsystem-grid">'+''.join(
         f'<article class="subsystem-panel" data-panel="{key}"><div class="panel-heading"><div><h3>{title}</h3><p>{subtitle}</p></div><a class="compact-control" href="#{key}">Details <span aria-hidden="true">↗</span></a></div>{rows}{controls.get(key, "")}</article>'
         for title,subtitle,rows,key in panels)+'</div>'
 
@@ -1232,7 +1237,7 @@ def render_admin_page(data: dict, csrf: str, result: str = "", action_name: str 
         "radio":  '<p><a href="/pistar/">Optional Pi-Star access</a> · <a href="#diagnostics">Time / GPS controls</a></p>',
         "starlink": "",
         "storage": backup_settings_html,
-        "power": power_settings_html,
+        "power": power_settings_html + '<section class="card"><h2>Cooling &amp; Thermal Management</h2><p>Enclosure fans, temperatures, sensor assignment and thermal protection.</p><a class="button secondary" href="/admin/cooling">Cooling settings</a></section>',
         "diagnostics":  '<section class="card"><h2>Administrator access</h2><p>Password changes invalidate active sessions. Forgotten passwords require the PCS terminal.</p><a class="button secondary" href="/admin/password">Change Admin Password</a></section>'}
     content['diagnostics'] = '<section class="card"><h2>GNSS Information</h2><p>Receiver, RF, spectrum and AssistNow diagnostics.</p><a class="button secondary" href="/admin/gnss">GNSS Information</a></section><section class="card"><h2>Location</h2><p>Set a manual fallback or persistent position.</p><a class="button secondary" href="/admin/location">Location settings</a></section>' + content['diagnostics']
     views = ''.join(f'<section class="workspace-view" id="{key}"><h2 class="section-title">{label}</h2>{render_dashboard_section(public_data or {}, key) if key in DASHBOARD_SECTION_TEMPLATES else ""}{content[key]}{"".join(action_groups.get(key, []))}{action_directory if key == "actions" else ""}</section>' for key, label in sections)
@@ -1246,6 +1251,77 @@ def render_admin_page(data: dict, csrf: str, result: str = "", action_name: str 
     window.addEventListener('hashchange',showSection);showSection();var result=document.getElementById('action-result');if(result){window.addEventListener('load',function(){result.focus();result.scrollIntoView({block:'nearest'});});}
     """
     return document("PCS Administration", body, script=script, nonce=nonce, workspace_theme=True)
+
+
+def cooling_request(payload=None):
+    result = subprocess.run(['sudo', '-n', '/usr/local/sbin/pcs-cooling',
+                             'web-status' if payload is None else 'web-update'],
+                            input=None if payload is None else json.dumps(payload, allow_nan=False),
+                            text=True, capture_output=True, timeout=5, check=False)
+    if result.returncode:
+        raise ValueError('Cooling request rejected. Check values and commissioning requirements.')
+    return json.loads(result.stdout)
+
+
+def render_cooling_page(data, csrf, error='', notice=''):
+    c, s = data.get('config', {}), data.get('status', {})
+    def form(op, inner):
+        return f'<form method="POST" action="/admin/cooling" class="settings-form"><input type="hidden" name="csrf" value="{esc(csrf)}"><input type="hidden" name="operation" value="{esc(op)}">{inner}</form>'
+    def num(key, label, value, low, high):
+        return f'<label>{esc(label)}<input type="number" name="{esc(key)}" step="any" min="{low}" max="{high}" value="{esc(value) if value is not None else ""}"></label>'
+    content = '<h1>Cooling &amp; Thermal Management</h1>'
+    if error:
+        content += f'<p class="notice error" role="alert">{esc(error)}</p>'
+    if notice:
+        content += f'<p class="notice success" role="status">{esc(notice)}</p>'
+    content += '<section class="card"><h2>Operating state</h2>' + ''.join(
+        f'<div class="pair"><span>{label}</span><strong>{esc(s.get(key) if s.get(key) is not None else "Unavailable")}</strong></div>'
+        for key, label in [('state','Actual state'), ('service_health','Cooling service'),
+                           ('external_temperature','External temperature monitoring'),
+                           ('mode','Operating mode'), ('requested_percent','Requested PWM (%)'),
+                           ('duty_percent','Applied PWM (%)'), ('manual_remaining_seconds','Test time remaining (s)'),
+                           ('controlling_source','Controlling temperature source'), ('thermal_override','Thermal override')])
+    for i, fan in enumerate(s.get('fans', []), 1):
+        rpm = fan.get('rpm')
+        validity = {True:'valid', False:'unavailable'}.get(fan.get('valid'), 'unreported')
+        content += f'<p>Fan {i}: {esc(rpm if rpm is not None else "Unavailable")} RPM · {esc(fan.get("state"))} · Tach {validity}</p>'
+    rate = s.get('tachometer', {}).get('samples_per_second')
+    gap = s.get('tachometer', {}).get('max_gap_ms')
+    if rate is not None:
+        content += f'<p>Tach sampling: {esc(rate)} samples/s per fan · longest gap {esc(gap)} ms</p>'
+    content += '<ul>' + ''.join(f'<li>{esc(w)}</li>' for w in s.get('warnings', [])) + '</ul></section>'
+    options = ''.join(f'<option value="{mode}"'+(' selected' if c.get('mode') == mode else '')+
+        (' disabled' if (mode != 'maximum' and not c.get('commissioned')) or
+         (mode == 'silent' and not c.get('passive_validated')) else '')+
+        f'>{label}</option>' for mode, label in [('automatic','Automatic'), ('quiet','Quiet'), ('silent','Silent (requires passive validation)'), ('maximum','Maximum Cooling')])
+    content += '<section class="card"><h2>Cooling controls</h2>' + form('maximum', '<button>Restore maximum cooling now</button>')
+    if not c.get('commissioned'):
+        confirm = '<label><input type="checkbox" name="confirm" value="yes" required>I am supervising this test.</label>'
+        content += '<p>Full cooling is the default. Automatic, Quiet and Silent require commissioned external probes.</p>'
+        content += form('manual', num('percent','Temporary PWM (%)',75,20,100)+
+                        num('seconds','Duration (s)',30,5,90)+confirm+'<button>Apply temporary speed</button>')
+        content += form('stop-test', num('seconds','Stop duration (s)',15,5,20)+
+                        confirm+'<button>Run 0% stop test</button>')
+    content += form('mode', '<label>Thermal profile<select name="mode">'+options+'</select></label><button>Save mode</button>')
+    content += form('settings', num('minimum_duty','Minimum running duty (%)',c.get('minimum_duty',20),20,100)+num('hysteresis_c','Temperature hysteresis (C)',c.get('hysteresis_c',3),0.5,10)+'<button>Save settings</button>')
+    content += form('test', '<label><input type="checkbox" name="confirm" value="yes" required>Run both fans at maximum for 30 seconds; thermal protection stays active.</label><button>Test fans</button>')
+    content += form('defaults', '<label><input type="checkbox" name="confirm" value="yes" required>Restore provisional temperature curves and Automatic mode. Keep probe assignments.</label><button>Restore defaults</button>') + '</section>'
+    discovered = data.get('discovered', [])
+    content += '<section class="card"><h2>Temperature sources</h2><p>Discovered DS18B20 IDs: '+esc(', '.join(discovered) or 'None detected')+'</p><a href="/admin/cooling">Refresh discovery</a><p>Ramp thresholds are provisional. Critical shutdown is disabled until separately validated at the PCS terminal. Editing a source invalidates prior passive and critical qualification.</p>'
+    for sensor in c.get('sensors', []):
+        reading = s.get('temperatures', {}).get(sensor['id'], {})
+        value = reading.get('value_c')
+        fields = f'<input type="hidden" name="id" value="{esc(sensor["id"])}"><label>Name<input name="name" maxlength="64" required value="{esc(sensor["name"])}"></label>'
+        if sensor['kind'] == 'w1':
+            fields += f'<label>DS18B20 hardware ID<input name="rom" pattern="28-[0-9a-f]{{12}}" value="{esc(sensor.get("rom") or "")}"></label>'
+        if not sensor['required']:
+            fields += '<label>Enabled<select name="enabled">'+''.join(f'<option value="{v}"'+(' selected' if sensor['enabled'] == flag else '')+f'>{v}</option>' for v, flag in [('yes',True),('no',False)])+'</select></label>'
+        fields += num('start_c','Cooling ramp start (C)',sensor['start_c'],-20,100)+num('full_c','Full cooling (C)',sensor['full_c'],-10,120)+num('critical_c','Critical temperature (C; optional)',sensor['critical_c'],-9,125)+'<button>Save source</button>'
+        content += f'<details class="cooling-sensor"><summary>{esc(sensor["name"])} — {esc(value if value is not None else "Unavailable")} C · {esc(reading.get("health", "unavailable"))}</summary>'+form('sensor',fields)+'</details>'
+    content += '<h3>Add another probe</h3>'+form('sensor','<label>Source ID<input name="id" pattern="[a-z][a-z0-9_]{0,31}" required></label><label>Name<input name="name" maxlength="64" required></label><label>Hardware ID<input name="rom" pattern="28-[0-9a-f]{12}" required></label><button>Add probe</button>')+'</section>'
+    content += '<p>Hardware activation, electrical polarity, passive validation and protective shutdown require explicit terminal commissioning. Missing optional hardware is quiet while this subsystem is disabled.</p>'
+    style = '''<style>.cooling-page .card{margin-bottom:1rem}.cooling-page form{margin:1rem 0 1.5rem}.cooling-page input:not([type=checkbox]):not([type=hidden]){width:100%;padding:.68rem;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;font:inherit}.cooling-page label:has(input[type=checkbox]){display:flex;align-items:center;grid-column:1/-1;line-height:1.5}.cooling-page input[type=checkbox]{width:1.15rem;height:1.15rem;min-height:1.15rem;flex:none}.cooling-page details{margin-top:.8rem}.cooling-page h1{margin-bottom:1rem}</style>'''
+    return document('PCS Cooling', style+'<header><div class="nav"><div class="brand">PCS Cooling</div><a href="/admin/#power">Dashboard</a></div></header><main class="admin-main cooling-page">'+content+'</main>', workspace_theme=True)
 
 
 def location_request(payload=None):
@@ -1900,10 +1976,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/admin":
             self.redirect("/admin/")
             return
-        if path in {"/admin/", "/admin/password", "/admin/bandwidth", "/admin/gnss"} and not self.session()[1]:
+        if path in {"/admin/", "/admin/password", "/admin/bandwidth", "/admin/gnss", "/admin/cooling"} and not self.session()[1]:
             self.redirect("/admin/login")
             return
-        if path in {"/", "/status/", "/health", "/api/public-status", "/admin/", "/admin/login", "/admin/password", "/admin/bandwidth", "/admin/gnss"}:
+        if path in {"/", "/status/", "/health", "/api/public-status", "/admin/", "/admin/login", "/admin/password", "/admin/bandwidth", "/admin/gnss", "/admin/cooling"}:
             content_type = "application/json; charset=utf-8" if path == "/api/public-status" else "text/html; charset=utf-8"
             self.send_body(200, b"", content_type, head_only=True)
             return
@@ -1984,6 +2060,17 @@ class Handler(BaseHTTPRequestHandler):
             notice = 'Location settings saved.' if parse_qs(parsed.query).get('saved') == ['1'] else ''
             self.send_body(200, render_location_page(data, session['csrf'], error, notice), 'text/html; charset=utf-8')
             return
+        if path == '/admin/cooling':
+            _, session = self.require_session()
+            if not session:
+                return
+            try:
+                data, error = cooling_request(), ''
+            except (ValueError, OSError, subprocess.SubprocessError):
+                data, error = {}, 'Cooling settings are unavailable.'
+            notice = 'Cooling settings saved.' if parse_qs(parsed.query).get('saved') == ['1'] else ''
+            self.send_body(200, render_cooling_page(data, session['csrf'], error, notice), 'text/html; charset=utf-8')
+            return
         if path == "/admin/bandwidth":
             _, session = self.require_session()
             if not session:
@@ -2008,6 +2095,28 @@ class Handler(BaseHTTPRequestHandler):
         form = self.read_form()
         if form is None:
             self.send_body(400, b"Invalid form submission\n", "text/plain; charset=utf-8")
+            return
+
+        if path == '/admin/cooling':
+            _, session = self.require_session()
+            if not session:
+                return
+            if not self.csrf_valid(form, session):
+                self.send_body(403, b'CSRF validation failed\n', 'text/plain; charset=utf-8')
+                return
+            payload = {key: value for key, value in form.items() if key != 'csrf'}
+            if 'enabled' in payload:
+                payload['enabled'] = payload['enabled'] == 'yes'
+            try:
+                cooling_request(payload)
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                try:
+                    data = cooling_request()
+                except (ValueError, OSError, subprocess.SubprocessError):
+                    data = {}
+                self.send_body(400, render_cooling_page(data, session['csrf'], error=str(exc)), 'text/html; charset=utf-8')
+                return
+            self.redirect('/admin/cooling?saved=1')
             return
 
         if path in ('/admin/gnss', '/admin/gnss/export'):

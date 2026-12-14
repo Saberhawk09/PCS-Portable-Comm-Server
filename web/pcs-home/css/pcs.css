@@ -600,3 +600,6 @@ body{background:radial-gradient(ellipse at 85% 0%,#15263b,transparent 40rem),var
 
 .subsystem-panel{display:flex;flex-direction:column}.subsystem-panel .panel-controls{margin-top:auto;padding-top:10px}.workspace-view>.content-grid{margin-bottom:16px}.workspace-view>.content-grid>.content-panel{padding:16px}
 .workspace .power-readings h3{margin:0 0 12px}.power-readings .pair{padding:7px 0;font-size:12px;gap:12px}.workspace .power-readings .small{font-size:11px;color:var(--muted);margin:10px 0 0}
+
+.cooling-summary{display:flex;flex-wrap:wrap;align-items:center;gap:.65rem 1.2rem;padding:1rem;margin:1rem 0;border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+.cooling-summary span{font-size:.85rem}

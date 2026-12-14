@@ -20,6 +20,7 @@ POWER_PATH = Path(os.environ.get("PCS_POWER_STATUS", "/run/pcs-power-monitor/sta
 MUTE_PATH = Path(os.environ.get("PCS_BUZZER_MUTE", "/run/pcs-buzzer/muted"))
 HEALTH_PATH = Path(os.environ.get("PCS_BUZZER_HEALTH", "/run/pcs-buzzer/health.json"))
 UPLINK_PATH = Path('/run/pcs-uplink-manager/status.json')
+COOLING_PATH = Path('/run/pcs-cooling/status.json')
 APRS_RECOVERY_PATH = Path('/run/pcs-direwolf-uplink-recovery.audible-grace')
 APRS_RECOVERY_GRACE_SECONDS = 60
 HEALTH_MAX_AGE_SECONDS = 30
@@ -249,6 +250,16 @@ def play(output: Output, pattern: str, *, sleeper: Callable[[float], None] = tim
         sleeper(PATTERN_TRANSITION_SETTLE_SECONDS)
 
 
+def cooling_incidents(now: float) -> list[dict]:
+    status = read_json(COOLING_PATH)
+    stamp = status.get('monotonic')
+    if not isinstance(stamp, (int, float)) or not 0 <= now-stamp <= 4:
+        return []
+    return [fault for fault in status.get('cooling_faults', [])
+            if isinstance(fault, dict) and fault.get('fan') in (1, 2)
+            and isinstance(fault.get('epoch'), (float, int))]
+
+
 def serve(output: Output, *, sleeper: Callable[[float], None] = time.sleep) -> None:
     stopped = False
     health = HealthDebouncer()
@@ -256,6 +267,7 @@ def serve(output: Output, *, sleeper: Callable[[float], None] = time.sleep) -> N
     uplink_chime = UplinkChimeGuard()
     health_available = False
     raw_health = "silent"
+    announced_cooling = set()
     def stop(_signum, _frame):
         nonlocal stopped
         stopped = True
@@ -290,6 +302,17 @@ def serve(output: Output, *, sleeper: Callable[[float], None] = time.sleep) -> N
                 play(output, 'uplink', sleeper=sleeper,
                      interrupted=lambda: stopped or MUTE_PATH.exists() or PRIORITY[current_pattern()] > PRIORITY['uplink'])
                 last = 'uplink'
+                continue
+            cooling = cooling_incidents(time.monotonic())
+            active = {(fault['fan'], fault['epoch']) for fault in cooling}
+            announced_cooling.intersection_update(active)
+            pending = [f for f in cooling if (f['fan'], f['epoch']) not in announced_cooling]
+            if pending and pattern == 'silent' and not MUTE_PATH.exists():
+                print('Audible cooling warning: '+json.dumps(dict(epoch=now, faults=pending)), flush=True)
+                announced_cooling.update((f['fan'], f['epoch']) for f in pending)
+                play(output, 'warn', sleeper=sleeper,
+                     interrupted=lambda: stopped or MUTE_PATH.exists() or PRIORITY[current_pattern()] > PRIORITY['warn'])
+                last = 'warn'
                 continue
             if pattern in {"low_voltage", "bad", "warn"}:
                 play(output, pattern, sleeper=sleeper, interrupted=lambda: stopped or PRIORITY[current_pattern()] > PRIORITY[pattern])

@@ -1,0 +1,22 @@
+[Unit]
+Description=PCS EM7565 temperature cache through existing ModemManager owner
+After=local-fs.target dbus.service
+ConditionPathExists=/etc/pcs/cooling-interface.json
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+User=root
+ExecStart=/usr/bin/python3 /usr/local/sbin/pcs-cooling modem-run
+Restart=on-failure
+RestartSec=5
+WatchdogSec=15
+TimeoutStartSec=15
+RuntimeDirectory=pcs-modem
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/run/pcs-modem
+RestrictAddressFamilies=AF_UNIX

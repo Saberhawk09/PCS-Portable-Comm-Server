@@ -1,5 +1,10 @@
 # Portable Comm Server
 
+PCS v2.6.0 adds optional [enclosure fan control](docs/cooling-thermal-management.md)
+with independent RPM monitoring, supervised speed tests, and full-duty
+recovery. Hardware activation is explicit. The [commissioning report](docs/fan-commissioning-2026-12-13.md)
+covers the live checks and the GNSS and external probe qualification still pending.
+
 PCS v2.5.2 extends the commissioned v2.4.0 timing architecture with
 authenticated [GNSS Information, RF/spectrum diagnostics and AssistNow](docs/gnss-intelligence.md),
 a responsive five-section dashboard, actual DGPS/SBAS source reporting, and

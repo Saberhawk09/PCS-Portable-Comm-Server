@@ -6,6 +6,9 @@ The root `README.md` is the public front page. These documents hold the deeper b
 
 ## Core Docs
 
+- [Cooling & Thermal Management](cooling-thermal-management.md) - dormant installation, wiring, thermal protection, simulation and hardware acceptance
+- [Live enclosure fan commissioning](fan-commissioning-2026-12-13.md) - interim fan control, measured RPM, GNSS timing evidence and open electrical work
+
 - [GNSS page data and settings guide](gnss-page-guide.md)
 - [GNSS acquisition testing and navigation preservation](gnss-acquisition.md) - confirmed benchmarks, boot policies, database qualification and recovery
 - [PCS v2.5.0 acceptance record](v2.5.0-validation.md)

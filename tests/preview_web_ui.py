@@ -14,10 +14,14 @@ from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).parent))
 from test_pcs_control_panel import pcs, PUBLIC_DATA, ADMIN_DATA, ROOT
+sys.path.insert(0, str(ROOT/'scripts'))
+import pcs_cooling
 
 public = deepcopy(PUBLIC_DATA)
 public['generated_at'] = 'LOCAL FIXTURE — no appliance connected'
 public['network']['ap_client_count'] = 0
+public['cooling'] = dict(status='ok',state='running',mode='automatic',duty_percent=20,
+                        fan1_rpm=550,fan2_rpm=550,thermal_override=False,warning_count=0)
 public['power'] = {'configured': True, 'input_online': True, 'input_power': 0,
                    'input_voltage': 12.6, 'dc_source': 'battery', 'shutdown_armed': True}
 public['power'].update(total_power=0, total_charge_since_boot_mah=250, total_energy_since_boot_wh=3.15,
@@ -55,6 +59,9 @@ pcs.run_action = lambda action: (0, 'LOCAL FIXTURE ONLY: received ' + action + '
 pcs.update_backup_settings = lambda *args: (True, 'LOCAL FIXTURE ONLY: settings not saved.')
 pcs.bandwidth_request = lambda *args: {'status': 'LOCAL FIXTURE — unavailable', 'config': {}}
 pcs.location_request = lambda *args: {'config': {'enabled': True, 'persist': False, 'latitude': 0, 'longitude': 0}, 'status': {'source': 'Manual'}}
+pcs.cooling_request = lambda *args: dict(config=pcs_cooling.defaults(),
+    status=dict(state='LOCAL FIXTURE ONLY: disabled',mode='automatic',duty_percent=None,
+                temperatures={},fans=[],warnings=[]),discovered=['28-000000000001'])
 pcs.change_admin_password = lambda *args: (False, 'Password changes disabled in fixture preview.')
 pcs.AUTH.configured = lambda: True
 pcs.AUTH.verify = lambda password: password == 'ui-preview-password'

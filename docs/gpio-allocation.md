@@ -28,6 +28,7 @@ Use BCM GPIO numbering in software. Physical pin numbers refer to the Pi 4
 | RTC SDA | GPIO2 | 3 | Existing subsystem | I2C SDA; kernel-managed. |
 | RTC SCL | GPIO3 | 5 | Existing subsystem | I2C SCL; kernel-managed. |
 | LCD RS | GPIO4 | 7 | Installed and bench-tested | HD44780-compatible 16x2 LCD in 4-bit mode. |
+| DS18B20 data | GPIO5 | 29 | Reserved for future cooling probes | Shared 1-Wire, externally powered, shared 4.7k pull-up when installed. |
 | EasyDigi APRS PTT | GPIO6 | 31 | Installed / tested | Active high on the Pi side. EasyDigi optoisolation produces an active-low SA818S PTT closure to ground. Dire Wolf 1.8.1 directive: `PTT GPIOD gpiochip0 6`. |
 | MAX7219 CS/LOAD | GPIO8 | 24 | Installed and bench-tested | SPI0 CE0 through one channel of the 74AHCT125. |
 | MAX7219 DIN | GPIO10 | 19 | Installed and bench-tested | SPI0 MOSI through one channel of the 74AHCT125. |
@@ -36,7 +37,10 @@ Use BCM GPIO numbering in software. Physical pin numbers refer to the Pi 4
 | SA818S UART TX | GPIO14 | 8 | Installed / tested | `/dev/serial0` Pi TX to SA818S RXD at 9600 8N1; managed by `pcs-sa818.service`. |
 | SA818S UART RX | GPIO15 | 10 | Installed / tested | `/dev/serial0` Pi RX from SA818S TXD at 9600 8N1; managed by `pcs-sa818.service`. |
 | LCD E | GPIO17 | 11 | Installed and bench-tested | HD44780 enable. |
+| Enclosure fan 1 tach | GPIO16 | 36 | Installed; provisional | lgpio input polling, internal pull-up, two pulses/revolution. |
 | Fan PWM | GPIO18 | 12 | Hardware PWM control implemented; RPM unmeasured | PWM0/ALT5, 100 Hz, fail-safe full duty. |
+| Enclosure shared PWM | GPIO19 | 35 | Installed; provisional | PWM1/ALT5, 25 kHz, normal polarity. Separate SN74AHCT125N outputs for each fan. |
+| Enclosure fan 2 tach | GPIO20 | 38 | Installed; provisional | lgpio input polling, internal pull-up, two pulses/revolution. |
 | Dedicated GNSS PPS | GPIO26 | 37 | Reserved; hardware uncommissioned | Kernel pps-gpio input only. Verify physical ownership and startup bias; TIMEPULSE must not be pulled low into SAFEBOOT. See [GNSS commissioning](gnss-pps-commissioning.md). |
 | WS2812 data | GPIO21 | 40 | Installed and live-tested | PCM output through the 74AHCT125 to six WS2812-compatible status pixels. |
 | LCD D4 | GPIO27 | 13 | Installed and bench-tested | HD44780 4-bit data; as-built wiring. |
@@ -52,6 +56,9 @@ Both devices returned the expected TI manufacturer and INA226 die IDs during
 commissioning.
 
 ## Bus and Ownership Boundaries
+
+GPIO12 and GPIO25 remain available. See [Cooling & Thermal Management](cooling-thermal-management.md)
+for optional hardware wiring, electrical requirements and commissioning gates.
 
 - The RTC remains owned by the Linux I2C stack and `setup-rtc.sh`.
 - The MAX7219 uses SPI0 CE0, MOSI, and SCLK. GPIO9/MISO is not connected by this

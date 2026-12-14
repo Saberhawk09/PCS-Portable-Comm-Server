@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "enabled": false,
+  "commissioned": false,
+  "mode": "automatic",
+  "modem_source": "modemmanager",
+  "interface_validated": false,
+  "pwm_inverted": false,
+  "passive_validated": false,
+  "critical_validated": false,
+  "allow_shutdown": false,
+  "minimum_duty": 20,
+  "hysteresis_c": 3,
+  "slew_percent_per_second": 5,
+  "boost_seconds": 0,
+  "startup_grace_seconds": 8,
+  "fault_debounce_seconds": 5,
+  "recovery_seconds": 10,
+  "stale_seconds": 15,
+  "shutdown_seconds": 90,
+  "minimum_rpm_fraction": 0.5,
+  "sensors": [
+    {
+      "id": "cpu",
+      "name": "Raspberry Pi CPU",
+      "kind": "cpu",
+      "rom": null,
+      "enabled": true,
+      "required": true,
+      "start_c": 50,
+      "full_c": 75,
+      "critical_c": null
+    },
+    {
+      "id": "modem",
+      "name": "EM7565 modem",
+      "kind": "modem",
+      "rom": null,
+      "enabled": true,
+      "required": true,
+      "start_c": 45,
+      "full_c": 70,
+      "critical_c": null
+    },
+    {
+      "id": "brick",
+      "name": "Brick heatsink",
+      "kind": "w1",
+      "rom": null,
+      "enabled": true,
+      "required": true,
+      "start_c": 40,
+      "full_c": 60,
+      "critical_c": null
+    },
+    {
+      "id": "converter",
+      "name": "12V converter heatsink",
+      "kind": "w1",
+      "rom": null,
+      "enabled": true,
+      "required": true,
+      "start_c": 45,
+      "full_c": 65,
+      "critical_c": null
+    },
+    {
+      "id": "ambient",
+      "name": "Enclosure ambient",
+      "kind": "w1",
+      "rom": null,
+      "enabled": true,
+      "required": true,
+      "start_c": 30,
+      "full_c": 45,
+      "critical_c": null
+    }
+  ]
+}

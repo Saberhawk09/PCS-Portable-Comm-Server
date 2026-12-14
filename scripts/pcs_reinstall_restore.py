@@ -178,6 +178,9 @@ def plan_restore(root: Path, component: str) -> list[tuple[str, int, str]]:
         optional("etc/pcs/meshtastic.env")
         optional("etc/pcs/meshtastic-mqtt.env")
         optional("etc/pcs/starlink.json")
+        # Preserve settings/ROM assignments; interface activation must be
+        # revalidated explicitly on the replacement installation.
+        optional("etc/pcs/cooling.json", 0o644)
         optional_tree("etc/pcs/pistar-shutdown")
         optional_tree("etc/wireguard")
         optional("etc/direwolf.conf", 0o640, "direwolf")
