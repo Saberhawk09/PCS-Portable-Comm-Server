@@ -34,7 +34,7 @@ def fixture_child(root, command):
             super().__init__(inverted, root/'pwm1')
     cooling.HardwarePWM = PWM
     class Tach:
-        def sample(self): return [1700,1700]
+        def measurement(self, now): return dict(monotonic=now, elapsed=5, rpm=[1700,1700])
         def close(self): pass
     def readings(config, now, boot):
         return {s['id']: dict(value_c=s['start_c']-5,valid=True,monotonic=now) for s in config['sensors']}
