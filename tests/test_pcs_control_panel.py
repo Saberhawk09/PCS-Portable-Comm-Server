@@ -591,7 +591,7 @@ class RouteSecurityTests(unittest.TestCase):
         with mock.patch.object(pcs, 'cooling_request', return_value={}) as helper:
             for method in ('GET', 'HEAD', 'POST'):
                 status, _, _ = self.request(method, '/admin/cooling',
-                    urlencode({'operation':'mode','mode':'maximum'}) if method == 'POST' else None,
+                    urlencode({'operation':'mode','mode':'outdoor'}) if method == 'POST' else None,
                     {'Content-Type':'application/x-www-form-urlencoded'})
                 self.assertEqual(status,303)
             helper.assert_not_called()
@@ -601,22 +601,50 @@ class RouteSecurityTests(unittest.TestCase):
             self.assertEqual(status,200)
             csrf = re.search(r'name="csrf" value="([^"]+)"',page).group(1)
             helper.reset_mock()
-            status, _, _ = self.request('POST','/admin/cooling',urlencode({'operation':'mode','mode':'maximum','csrf':'bad'}),headers)
+            status, _, _ = self.request('POST','/admin/cooling',urlencode({'operation':'mode','mode':'outdoor','csrf':'bad'}),headers)
             self.assertEqual(status,403)
             helper.assert_not_called()
-            status, _, _ = self.request('POST','/admin/cooling',urlencode({'operation':'mode','mode':'maximum','csrf':csrf}),headers)
+            status, _, _ = self.request('POST','/admin/cooling',urlencode({'operation':'mode','mode':'outdoor','csrf':csrf}),headers)
             self.assertEqual(status,303)
-            helper.assert_called_once_with({'operation':'mode','mode':'maximum'})
+            helper.assert_called_once_with({'operation':'mode','mode':'outdoor'})
 
-    def test_cooling_page_escapes_names_and_disables_unqualified_silent(self):
+    def test_cooling_page_escapes_names_and_offers_all_profiles(self):
         page = pcs.render_cooling_page({'config':{'sensors':[]},'status':{'warnings':['<script>fault</script>']}},'csrf').decode()
         self.assertIn('&lt;script&gt;fault&lt;/script&gt;',page)
-        self.assertIn('value="silent" disabled',page)
-        self.assertIn('value="quiet" disabled',page)
+        self.assertIn('<option value="silent">Silent</option>', page)
+        self.assertIn('<option value="standard" selected>Standard</option>', page)
+        self.assertIn('<option value="outdoor">Outdoor (Aggressive)</option>', page)
+        self.assertIn('<option value="full">Full</option>', page)
         self.assertIn('value="stop-test"',page)
         self.assertIn('value="manual"',page)
         self.assertIn('Restore maximum cooling now',page)
         self.assertIn('method="POST"',page)
+
+    def test_public_temperatures_are_read_only_and_hide_probe_ids(self):
+        data = deepcopy(PUBLIC_DATA)
+        data['cooling'] = {
+            'profile': 'Standard', 'ambient_c': 0, 'brick_c': 43.25, 'modem_c': None,
+            'cpu_c': {'rom': '28-000000dbd04a'}, 'rom': '28-000000dbd04a',
+        }
+        with (
+            mock.patch.object(pcs, 'get_public_dashboard', return_value=pcs.sanitize_public_dashboard(data)),
+            mock.patch.object(pcs, 'cooling_request') as private_helper,
+        ):
+            status, _, page = self.request('GET', '/status/')
+            self.assertEqual(status, 200)
+            card = page.split('id="cooling"', 1)[1].split('</article>', 1)[0]
+            self.assertIn('Router/Brick heatsink', card)
+            self.assertIn('0.0 °C', card)
+            self.assertIn('Unavailable', card)
+            self.assertNotIn('<form', card)
+            self.assertNotIn('28-000000dbd04a', page)
+            status, _, body = self.request('GET', '/api/public-status')
+            self.assertEqual(status, 200)
+            cooling = json.loads(body)['cooling']
+            self.assertEqual(cooling['ambient_c'], 0)
+            self.assertIsNone(cooling['cpu_c'])
+            self.assertNotIn('rom', cooling)
+            private_helper.assert_not_called()
 
     def test_detailed_diagnostics_are_separate_and_authenticated(self):
         status, headers, _ = self.request("GET", "/admin/details")

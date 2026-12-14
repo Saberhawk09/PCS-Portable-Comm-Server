@@ -16,6 +16,9 @@
   function reading(value, suffix, decimals) {
     return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value.toFixed(decimals) + ' ' + suffix : 'Unavailable';
   }
+  function temperature(value) {
+    return typeof value === 'number' && value >= -55 && value <= 125 ? value.toFixed(1) + ' °C' : 'Unavailable';
+  }
   function safeURL(value) {
     if (typeof value !== 'string') return null;
     try {
@@ -118,7 +121,7 @@
       error: Boolean(data.error), data
     };
   }
-  const api = {viewModel, safeURL};
+  const api = {viewModel, safeURL, temperature};
   if (typeof module === 'object' && module.exports) module.exports = api;
   if (!root.document) return;
   root.PCS = api;
@@ -129,6 +132,10 @@
     doc.querySelectorAll('[data-value]').forEach(el => {
       const [section, field] = el.dataset.value.split('.');
       const values = object(model.data[section]);
+      if (section === 'cooling' && field.endsWith('_c')) {
+        el.textContent = temperature(values[field]);
+        return;
+      }
       el.textContent = values.configured === false ? 'Not configured' : typeof values[field] === 'boolean' ? (values[field] ? 'Yes' : 'No') : text(values[field]);
     });
     doc.querySelectorAll('[data-optional]').forEach(el => { el.hidden = object(model.data[el.dataset.optional]).configured === false; });

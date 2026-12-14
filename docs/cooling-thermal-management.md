@@ -1,27 +1,29 @@
 # PCS Cooling & Thermal Management
 
-Fresh installations are disabled by default. The installed Pi 4 enclosure can
-run in provisional fan commissioning mode before the DS18B20 probes are fitted.
-In that mode, both fans run at full cooling outside supervised tests.
+Fresh installations are disabled by default. Fan-only commissioning keeps
+both fans at full cooling outside supervised tests. Automatic thermal
+management can be enabled explicitly after verifying the installed hardware.
+The selected profile is saved to `/etc/pcs/cooling.json` and reused at boot.
 
 ## Wiring and ownership
 
 | Function | BCM GPIO | Physical pin | Interface |
 | --- | ---: | ---: | --- |
-| DS18B20 data | 5 | 29 | Reserved for the future shared 1-Wire bus |
+| DS18B20 data | 12 | 32 | Shared 1-Wire bus for all three probes |
 | Fan 1 tach | 16 | 36 | lgpio polling with internal pull-up, two pulses/revolution |
 | Shared enclosure PWM | 19 | 35 | PWM1, 25 kHz, 40,000 ns |
 | Fan 2 tach | 20 | 38 | lgpio polling with internal pull-up, two pulses/revolution |
 | Existing Pi cooler | 18 | 12 | Unchanged PWM0 and 100 Hz control request |
 
-GPIO12/25 remain available. APRS, UART, I2C, SPI, GNSS/PPS, indicators and
-displays retain their pins. Power both fans continuously from regulated 12V,
+GPIO21 (physical pin 40) is reserved for WS2812 PCM output. Power both fans
+continuously from regulated 12 V,
 with common ground. GPIO19 drives two SN74AHCT125N inputs in parallel. Each
 buffer output feeds its own fan PWM input. Keep the buffer outputs separate
-and keep both tach signals separate. The internal tach pull-ups are provisional.
-Individual external 3.3 V tach pull-ups, a 100 nF ceramic bypass at the buffer
-supply pins, voltage margin measurements and heavy RF/load validation remain
-pending. Keep 5 V and 12 V away from the Pi's GPIO inputs.
+and keep both tach signals separate. Continue using the internal tach pull-ups
+with software-filtered polling. External tach pull-ups are deferred. A 100 nF
+ceramic bypass at the buffer supply pins, extended electrical tests and
+sustained GNSS validation under load remain pending. Keep 5 V and 12 V away
+from the Pi's GPIO inputs.
 
 The installed PWM buffer uses normal polarity. With an inverting interface,
 `pwm_inverted=true` maps
@@ -29,11 +31,19 @@ full fan duty to continuously low Pi output. Verify full cooling when the Pi
 is unpowered, the GPIO floats, booting, and the control wire is disconnected.
 A buffer that holds the fan input low under these conditions is unsuitable.
 
-Externally power all DS18B20s from 3.3V and ground. Connect data to GPIO5 with
-**one shared 4.7k pull-up to 3.3V**; no parasite power. Record each ROM against
-its physical location. Use electrically insulating thermal contact on the
-Brick and converter heatsinks; keep the ambient probe out of direct exhaust.
-Test final bus wiring under powered-radio interference.
+Connect all three DS18B20s in parallel to the same adapter board. Use 3.3 V,
+common ground and GPIO12 for data. The board provides the **single shared
+4.7 kΩ pull-up to 3.3 V**. All three ROMs were detected with valid CRCs.
+
+| Probe | Permanent ROM |
+| --- | --- |
+| Enclosure ambient | `28-000000dbcf44` |
+| Main DC regulator heatsink | `28-000000dbefa1` |
+| Router/Brick heatsink | `28-000000dbd04a` |
+
+Use electrically insulating thermal contact on the heatsinks and keep the
+ambient probe out of direct exhaust. Test final bus wiring under powered-radio
+interference.
 
 ## Install and commission
 
@@ -42,43 +52,53 @@ sudo python3 scripts/setup-pcs-cooling.py --install
 ```
 
 The base and control-panel installers also install dormant support. This does
-not change overlays, request GPIO, enable/start services or reboot. Reinstallation
-preserves settings. Private recovery restores `/etc/pcs/cooling.json`, including
-names, thresholds and ROM assignments, but excludes the activation receipt.
-An installation without a receipt disarms restored settings automatically.
+not change overlays, request GPIO, enable/start services or reboot. The installer
+writes the three ROM assignments to `/etc/pcs/cooling.json` on a new installation
+and fills empty roles when upgrading. Reinstallation preserves explicit
+assignments. Private recovery restores the saved cooling configuration, including
+ROMs, names and thresholds. Restoration without an activation receipt disarms
+automatic thermal management.
 
-After hardware arrival, inspect live consumers and boot configuration. Following
-electrical verification, prepare hardware with the **measured** polarity:
+After fitting the probes and verifying the fan interface, inspect live GPIO
+consumers and boot configuration. Prepare the hardware with the **measured**
+polarity:
 
 ```bash
 sudo python3 scripts/setup-pcs-cooling.py --install --hardware \
-  --interface-verified --inverted no
+  --interface-verified --inverted no --external-probes
 ```
 
 This requires a Pi 4 and checks for distro `python3-lgpio` and `python3-dbus`,
 and backs up boot configuration as `config.txt.pcs-cooling.bak`. It replaces
 exactly the existing known single-channel overlay with
 `dtoverlay=pwm-2chan,pin=18,func=2,pin2=19,func2=2`, preserving its scope. An
-existing dual overlay is accepted. Add `--external-probes` only after fitting
-the probes to install `dtoverlay=w1-gpio,gpiopin=5`. Conflicts are rejected.
+existing dual overlay is accepted. `--external-probes` installs or adopts
+`dtoverlay=w1-gpio,gpiopin=12`. It also migrates the exact legacy GPIO5
+overlay in place if present. For fan-only preparation, omit the flag.
+Conflicting 1-Wire overlays are rejected.
 The original Pi-cooler installer accepts this exact dual overlay on reruns.
 Services are enabled for the next deliberate reboot; nothing reboots or starts
 automatically during hardware preparation. Keep full-speed fan wiring until then.
 
-Open authenticated `/admin/cooling` from Dashboard → Power. Temporarily select
+Open authenticated `/admin/cooling` from Dashboard → Power. During fan-only
+commissioning, temporarily select
 20–100% PWM for 5–90 seconds or explicitly stop the fans at 0% for 5–20 seconds
 while supervising. A confirmed stop allows a supervised direct restart at 20%.
 The maximum cooling action cancels the test. Test requests expire on a monotonic
 clock, are cleared at controller start and are cancelled if tach data becomes
 invalid, a fan fails or CPU/modem temperature requires full cooling. Missing
-DS18B20 probes are marked uncommissioned and raise no alarm.
+DS18B20 probes raise no alarm during fan-only commissioning. Selecting Full
+cancels temporary tests and holds both fans at 100%.
 
-After fitting the probes, assign three ROMs and verify all five temperatures
-and both tach channels.
-Discovery lists native kernel device IDs; HTTP does not read temperatures.
+Before commissioning, verify each detected ROM against its physical placement
+and check all five temperature sources and both tach channels. The admin page
+lists native kernel device IDs. The public Power tab and `/status/#cooling`
+show cached temperature, profile, duty and RPM readings without requiring
+sign-in. Profile and sensor edits require an administrator session.
 
-For local commissioning, save a review copy, change `commissioned` only after
-the acceptance checks, then apply its complete configuration:
+Add `--enable-thermal-management` to the hardware and probe installer command
+to enable automatic control after the acceptance checks. On an existing hardware
+installation, the terminal can also enable the current configuration:
 
 ```bash
 sudo /usr/local/sbin/pcs-cooling web-status > cooling-review.json
@@ -88,7 +108,19 @@ python3 -c 'import json; d=json.load(open("cooling-review.json")); c=d["config"]
 sudo systemctl start pcs-cooling.service pcs-cooling-guard.timer
 ```
 
-The web page provides modes, minimum duty, hysteresis, sensor names and ROMs,
+| Fan profile | Operation |
+| --- | --- |
+| Silent | Ramps more gradually. Fan stop requires separate passive-cooling validation. |
+| Standard (default) | Follows the hottest valid enclosure probe using its configured temperature curve. |
+| Outdoor (Aggressive) | Runs at a minimum of 40% duty and ramps more aggressively. |
+| Full | Runs both fans at 100% continuously. |
+
+CPU and modem protections, per-probe high limits, invalid required readings
+and confirmed fan failures can demand full duty regardless of the selected
+profile. The selected profile is also preserved on reinstall. Private recovery
+requires revalidating hardware activation before the profile takes effect.
+
+The web page provides profiles, minimum duty, hysteresis, sensor names and ROMs,
 thresholds, additional probes, optional-probe enablement, a 30-second maximum
 fan test, and default restoration. It cannot activate hardware, change electrical
 polarity, certify passive cooling or arm shutdown. Five initial safety roles
@@ -237,12 +269,14 @@ Save config/receipt, then use root-only `configure` to set enabled/commissioned,
 passive/critical validation and shutdown false, and mode Automatic. Inspect the
 boot diff before restoring `config.txt.pcs-cooling.bak`; never discard later
 unrelated changes. Alternatively replace only the exact dual overlay with the
-original GPIO18 overlay and remove only the added GPIO5 1-Wire overlay. Arrange
-verified disconnected-control/full-speed electrical operation before reboot.
+original GPIO18 overlay. If disabling the probe bus too, remove the GPIO12
+1-Wire overlay. Arrange verified disconnected-control/full-speed electrical
+operation before reboot.
 Keep the Pi-cooler service installed. Restore prior software/config separately.
 
 ## References
 
+- [Raspberry Pi GPIO and header reference](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html)
 - [Noctua specification](https://cdn.noctua.at/media/55101b81/Noctua%20NF-P12%20redux-1700%20PWM%20Specification.pdf?download=true): approximate 550/780/1100/1400/1700 RPM curve and stop-at-zero.
 - [Linux 1-Wire driver](https://kernel.org/doc/html/latest/w1/slaves/w1_therm.html): scratchpad, CRC and conversion semantics.
 - [Pi overlay reference](https://github.com/raspberrypi/linux/blob/rpi-6.18.y/arch/arm/boot/dts/overlays/README) and [PWM driver](https://github.com/raspberrypi/linux/blob/rpi-6.18.y/drivers/pwm/pwm-bcm2835.c): channel mapping and separate period/duty.

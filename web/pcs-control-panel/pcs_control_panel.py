@@ -332,8 +332,22 @@ SESSIONS = SessionStore(load_session_key(SESSION_KEY_FILE))
 LOGIN_LIMITER = LoginLimiter()
 PUBLIC_CACHE = TimedCache(ttl=1)
 
+COOLING_TEMPERATURES = {
+    'ambient_c': 'Enclosure ambient',
+    'converter_c': 'Main DC regulator heatsink',
+    'brick_c': 'Router/Brick heatsink',
+    'cpu_c': 'Raspberry Pi CPU',
+    'modem_c': 'EM7565 modem',
+}
+COOLING_PROFILES = {
+    'silent': 'Silent',
+    'standard': 'Standard',
+    'outdoor': 'Outdoor (Aggressive)',
+    'full': 'Full',
+}
 PUBLIC_FIELDS = {
-    'cooling': {'status', 'state', 'mode', 'duty_percent', 'fan1_rpm', 'fan2_rpm', 'thermal_override', 'warning_count'},
+    'cooling': {'status', 'state', 'mode', 'profile', 'external_temperature', 'duty_percent',
+                'fan1_rpm', 'fan2_rpm', 'thermal_override', 'warning_count', *COOLING_TEMPERATURES},
     "starlink": {'available', 'downlink_bps', 'uplink_bps', 'latency_ms', 'obstructed', 'sample_age_seconds', 'state', 'status', 'alerts_summary', 'configured', 'obstruction_percent', 'packet_loss_percent', 'uptime_seconds'},
     "system": {"status", "uptime", "local_time", "cpu_temperature", "cpu_load", "memory_used", "root_storage_used"},
     "network": {"status", "offline", "lan_gateway", "openwrt_online", "openwrt_url", "internet_available", "ip_internet_available", "dns_available", "uplink_type", "connected_client_count", "ap_client_count", "uplinks", "usage", "usage_summary"},
@@ -523,6 +537,10 @@ def sanitize_public_dashboard(data: dict) -> dict:
             for key in allowed_fields
             if key in source
         }
+    cooling = sanitized['cooling']
+    for key in COOLING_TEMPERATURES:
+        if key in cooling and not (type(cooling[key]) in (int, float) and -55 <= cooling[key] <= 125):
+            cooling[key] = None
     gnss = sanitized.get("gnss", {})
     if "receiver" in gnss:
         gnss["receiver"] = sanitize_gnss_receiver(gnss["receiver"])
@@ -698,6 +716,23 @@ def public_card(title: str, section: dict, fields: list[tuple[str, str, object]]
     return f'<article class="card"><div class="card-top"><h2>{esc(title)}</h2>{badge(status)}</div><div>{rows}</div></article>'
 
 
+def temperature_text(value):
+    return f'{value:.1f} °C' if type(value) in (int, float) and -55 <= value <= 125 else 'Unavailable'
+
+
+def public_cooling_card(cooling):
+    rows = []
+    for label, key in [('State', 'state'), ('Selected fan profile', 'profile'), ('Fan duty (%)', 'duty_percent'),
+                       ('Fan 1 RPM', 'fan1_rpm'), ('Fan 2 RPM', 'fan2_rpm'),
+                       ('External temperature monitoring', 'external_temperature')]:
+        value = cooling.get(key)
+        rows.append(item(label, value if value is not None else 'Unavailable'))
+    rows.extend(item(label, temperature_text(cooling.get(key))) for key, label in COOLING_TEMPERATURES.items())
+    return ('<article class="card" id="cooling"><div class="card-top"><h2>Cooling &amp; Temperatures</h2>'
+            + badge(status_value(cooling.get('status', 'warn'))) + '</div><div>' + ''.join(rows)
+            + '</div><a class="button secondary" href="/admin/cooling">Manage fan profiles</a></article>')
+
+
 def graywolf_access_card(section: dict, admin: bool = False) -> str:
     if str(section.get("engine", "")).lower() != "graywolf":
         return ""
@@ -737,6 +772,7 @@ def render_public_page(data: dict) -> bytes:
             ("CPU temperature", "cpu_temperature", "unavailable"), ("CPU load", "cpu_load", "unknown"),
             ("Memory used", "memory_used", "unknown"), ("System storage", "root_storage_used", "unknown"),
         ]),
+        public_cooling_card(data.get("cooling", {})),
         public_card("Network", network, [
             ("LAN gateway", "lan_gateway", "10.42.0.1"),
             ("OpenWrt AP online", "openwrt_online", False),
@@ -1062,7 +1098,7 @@ def render_overview(data: dict, controls: dict | None = None) -> str:
     cooling = data.get('cooling', {})
     cooling_summary = '<section class="cooling-summary" aria-label="Enclosure cooling"><a href="/admin/cooling">Cooling &amp; Thermal Management</a>' + ''.join(
         f'<span>{label}: <strong data-value="cooling.{key}">{esc(cooling.get(key) if cooling.get(key) is not None else "Unavailable")}</strong></span>'
-        for label, key in [('State', 'state'), ('Mode', 'mode'), ('Duty (%)', 'duty_percent'), ('Fan 1 RPM', 'fan1_rpm'), ('Fan 2 RPM', 'fan2_rpm'), ('Override', 'thermal_override')]) + '</section>'
+        for label, key in [('State', 'state'), ('Profile', 'profile'), ('Duty (%)', 'duty_percent'), ('Fan 1 RPM', 'fan1_rpm'), ('Fan 2 RPM', 'fan2_rpm'), ('Override', 'thermal_override')]) + '</section>'
     return '<div class="overview-kpis">'+kpis+'</div>'+cooling_summary+'<h2 class="subsystems-title">Subsystems</h2><div class="subsystem-grid">'+''.join(
         f'<article class="subsystem-panel" data-panel="{key}"><div class="panel-heading"><div><h3>{title}</h3><p>{subtitle}</p></div><a class="compact-control" href="#{key}">Details <span aria-hidden="true">↗</span></a></div>{rows}{controls.get(key, "")}</article>'
         for title,subtitle,rows,key in panels)+'</div>'
@@ -1290,22 +1326,24 @@ def render_cooling_page(data, csrf, error='', notice=''):
     if rate is not None:
         content += f'<p>Tach sampling: {esc(rate)} samples/s per fan · longest gap {esc(gap)} ms</p>'
     content += '<ul>' + ''.join(f'<li>{esc(w)}</li>' for w in s.get('warnings', [])) + '</ul></section>'
-    options = ''.join(f'<option value="{mode}"'+(' selected' if c.get('mode') == mode else '')+
-        (' disabled' if (mode != 'maximum' and not c.get('commissioned')) or
-         (mode == 'silent' and not c.get('passive_validated')) else '')+
-        f'>{label}</option>' for mode, label in [('automatic','Automatic'), ('quiet','Quiet'), ('silent','Silent (requires passive validation)'), ('maximum','Maximum Cooling')])
-    content += '<section class="card"><h2>Cooling controls</h2>' + form('maximum', '<button>Restore maximum cooling now</button>')
+    options = ''.join(f'<option value="{mode}"'+(' selected' if c.get('mode', 'standard') == mode else '')+
+        f'>{label}</option>' for mode, label in COOLING_PROFILES.items())
+    content += '<section class="card"><h2>Temperature monitoring and fan profiles</h2>'
+    content += '<p><a href="/status/#cooling">Public temperature and fan status</a></p>'
+    content += '<p>Standard follows the hottest enclosure probe. Silent ramps more gradually. Outdoor runs faster. Full holds both fans at 100%.</p>'
     if not c.get('commissioned'):
+        content += '<p>Saved profiles take effect after thermal commissioning. Both fans otherwise run at full speed outside supervised tests.</p>'
+    content += form('mode', '<label>Fan profile<select name="mode">'+options+'</select></label><button>Save fan profile</button>')
+    content += form('maximum', '<button>Restore maximum cooling now</button>')
+    if not c.get('commissioned') and c.get('mode') != 'full':
         confirm = '<label><input type="checkbox" name="confirm" value="yes" required>I am supervising this test.</label>'
-        content += '<p>Full cooling is the default. Automatic, Quiet and Silent require commissioned external probes.</p>'
         content += form('manual', num('percent','Temporary PWM (%)',75,20,100)+
                         num('seconds','Duration (s)',30,5,90)+confirm+'<button>Apply temporary speed</button>')
         content += form('stop-test', num('seconds','Stop duration (s)',15,5,20)+
                         confirm+'<button>Run 0% stop test</button>')
-    content += form('mode', '<label>Thermal profile<select name="mode">'+options+'</select></label><button>Save mode</button>')
     content += form('settings', num('minimum_duty','Minimum running duty (%)',c.get('minimum_duty',20),20,100)+num('hysteresis_c','Temperature hysteresis (C)',c.get('hysteresis_c',3),0.5,10)+'<button>Save settings</button>')
     content += form('test', '<label><input type="checkbox" name="confirm" value="yes" required>Run both fans at maximum for 30 seconds; thermal protection stays active.</label><button>Test fans</button>')
-    content += form('defaults', '<label><input type="checkbox" name="confirm" value="yes" required>Restore provisional temperature curves and Automatic mode. Keep probe assignments.</label><button>Restore defaults</button>') + '</section>'
+    content += form('defaults', '<label><input type="checkbox" name="confirm" value="yes" required>Restore provisional temperature curves and the Standard profile. Keep probe assignments.</label><button>Restore defaults</button>') + '</section>'
     discovered = data.get('discovered', [])
     content += '<section class="card"><h2>Temperature sources</h2><p>Discovered DS18B20 IDs: '+esc(', '.join(discovered) or 'None detected')+'</p><a href="/admin/cooling">Refresh discovery</a><p>Ramp thresholds are provisional. Critical shutdown is disabled until separately validated at the PCS terminal. Editing a source invalidates prior passive and critical qualification.</p>'
     for sensor in c.get('sensors', []):
@@ -1317,7 +1355,7 @@ def render_cooling_page(data, csrf, error='', notice=''):
         if not sensor['required']:
             fields += '<label>Enabled<select name="enabled">'+''.join(f'<option value="{v}"'+(' selected' if sensor['enabled'] == flag else '')+f'>{v}</option>' for v, flag in [('yes',True),('no',False)])+'</select></label>'
         fields += num('start_c','Cooling ramp start (C)',sensor['start_c'],-20,100)+num('full_c','Full cooling (C)',sensor['full_c'],-10,120)+num('critical_c','Critical temperature (C; optional)',sensor['critical_c'],-9,125)+'<button>Save source</button>'
-        content += f'<details class="cooling-sensor"><summary>{esc(sensor["name"])} — {esc(value if value is not None else "Unavailable")} C · {esc(reading.get("health", "unavailable"))}</summary>'+form('sensor',fields)+'</details>'
+        content += f'<details class="cooling-sensor"><summary>{esc(sensor["name"])} · {esc(temperature_text(value))}</summary>'+form('sensor',fields)+'</details>'
     content += '<h3>Add another probe</h3>'+form('sensor','<label>Source ID<input name="id" pattern="[a-z][a-z0-9_]{0,31}" required></label><label>Name<input name="name" maxlength="64" required></label><label>Hardware ID<input name="rom" pattern="28-[0-9a-f]{12}" required></label><button>Add probe</button>')+'</section>'
     content += '<p>Hardware activation, electrical polarity, passive validation and protective shutdown require explicit terminal commissioning. Missing optional hardware is quiet while this subsystem is disabled.</p>'
     style = '''<style>.cooling-page .card{margin-bottom:1rem}.cooling-page form{margin:1rem 0 1.5rem}.cooling-page input:not([type=checkbox]):not([type=hidden]){width:100%;padding:.68rem;background:var(--bg);color:var(--text);border:1px solid var(--line);border-radius:8px;font:inherit}.cooling-page label:has(input[type=checkbox]){display:flex;align-items:center;grid-column:1/-1;line-height:1.5}.cooling-page input[type=checkbox]{width:1.15rem;height:1.15rem;min-height:1.15rem;flex:none}.cooling-page details{margin-top:.8rem}.cooling-page h1{margin-bottom:1rem}</style>'''

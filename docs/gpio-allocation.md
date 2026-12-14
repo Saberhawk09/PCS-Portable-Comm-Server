@@ -28,11 +28,11 @@ Use BCM GPIO numbering in software. Physical pin numbers refer to the Pi 4
 | RTC SDA | GPIO2 | 3 | Existing subsystem | I2C SDA; kernel-managed. |
 | RTC SCL | GPIO3 | 5 | Existing subsystem | I2C SCL; kernel-managed. |
 | LCD RS | GPIO4 | 7 | Installed and bench-tested | HD44780-compatible 16x2 LCD in 4-bit mode. |
-| DS18B20 data | GPIO5 | 29 | Reserved for future cooling probes | Shared 1-Wire, externally powered, shared 4.7k pull-up when installed. |
 | EasyDigi APRS PTT | GPIO6 | 31 | Installed / tested | Active high on the Pi side. EasyDigi optoisolation produces an active-low SA818S PTT closure to ground. Dire Wolf 1.8.1 directive: `PTT GPIOD gpiochip0 6`. |
 | MAX7219 CS/LOAD | GPIO8 | 24 | Installed and bench-tested | SPI0 CE0 through one channel of the 74AHCT125. |
 | MAX7219 DIN | GPIO10 | 19 | Installed and bench-tested | SPI0 MOSI through one channel of the 74AHCT125. |
 | MAX7219 CLK | GPIO11 | 23 | Installed and bench-tested | SPI0 SCLK through one channel of the 74AHCT125. |
+| DS18B20 data | GPIO12 | 32 | Installed; three probe CRCs verified | Shared 1-Wire at 3.3 V with the adapter board's 4.7 kΩ pull-up. |
 | Passive buzzer SIG | GPIO13 | 33 | Installed and audible-tested | Active-low PNP module; external approximately 10k pull-up from SIG to 3.3V remains an as-built requirement. |
 | SA818S UART TX | GPIO14 | 8 | Installed / tested | `/dev/serial0` Pi TX to SA818S RXD at 9600 8N1; managed by `pcs-sa818.service`. |
 | SA818S UART RX | GPIO15 | 10 | Installed / tested | `/dev/serial0` Pi RX from SA818S TXD at 9600 8N1; managed by `pcs-sa818.service`. |
@@ -57,8 +57,9 @@ commissioning.
 
 ## Bus and Ownership Boundaries
 
-GPIO12 and GPIO25 remain available. See [Cooling & Thermal Management](cooling-thermal-management.md)
-for optional hardware wiring, electrical requirements and commissioning gates.
+GPIO5 and GPIO25 remain available. GPIO21 is reserved for WS2812 PCM output.
+See [Cooling & Thermal Management](cooling-thermal-management.md) for probe
+assignments and commissioning gates.
 
 - The RTC remains owned by the Linux I2C stack and `setup-rtc.sh`.
 - The MAX7219 uses SPI0 CE0, MOSI, and SCLK. GPIO9/MISO is not connected by this

@@ -29,7 +29,7 @@ def add_cooling(data, public):
     if not public:
         data.setdefault('cards', []).append(dict(id='cooling', title='Cooling & Thermal Management',
             status=summary['status'], summary=summary['state'], items=[
-                dict(label='Mode', value=summary['mode']),
+                dict(label='Fan profile', value=summary['profile']),
                 dict(label='Fan duty', value=summary['duty_percent']),
                 dict(label='Fan 1 RPM', value=summary['fan1_rpm']),
                 dict(label='Fan 2 RPM', value=summary['fan2_rpm'])]))

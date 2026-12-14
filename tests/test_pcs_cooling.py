@@ -83,8 +83,8 @@ class PolicyTests(unittest.TestCase):
             r['cpu']['monotonic'] = timestamp
             self.assertEqual(self.engine.step(self.c, r, [1700,1700],40)['duty_percent'],100)
 
-    def test_quiet_and_silent_thermal_overrides(self):
-        for mode in ('quiet', 'silent'):
+    def test_all_profiles_respect_a_cooler_probes_emergency_limit(self):
+        for mode in cooling.PROFILES:
             self.c.update(mode=mode, passive_validated=True)
             self.engine = cooling.Controller()
             self.cool()
@@ -94,9 +94,9 @@ class PolicyTests(unittest.TestCase):
         self.c['boost_seconds'] = 2
         self.c.update(mode='silent', passive_validated=True)
         self.assertEqual(self.cool()['duty_percent'], 0)
-        self.assertEqual(self.step(40, ambient=30)['duty_percent'],100)
+        self.assertEqual(self.step(40, brick=40, converter=32)['duty_percent'],100)
         for now in range(42,68,2):
-            value = self.step(now, ambient=28)
+            value = self.step(now, brick=38, converter=32)
         self.assertGreaterEqual(value['duty_percent'],20)
         for now in range(68,100,2):
             value = self.step(now, ambient=26)
@@ -104,9 +104,18 @@ class PolicyTests(unittest.TestCase):
         value = self.step(100, rpms=[0,0], ambient=26)
         self.assertFalse(any('Fan' in warning for warning in value['warnings']))
 
-    def test_maximum_mode(self):
-        self.c['mode'] = 'maximum'
-        self.assertEqual(self.cool()['duty_percent'],100)
+    def test_profiles_follow_hottest_enclosure_probe_with_distinct_curves(self):
+        duty = {}
+        self.assertEqual(self.c['mode'], 'standard')
+        for profile in cooling.PROFILES:
+            self.c['mode'] = profile
+            self.engine = cooling.Controller()
+            # Ambient has the more aggressive curve, but the brick is hotter.
+            for now in range(0, 50, 2):
+                result = self.step(now, ambient=42, brick=48, converter=41)
+            self.assertEqual(result['controlling_source'], 'brick')
+            duty[profile] = result['duty_percent']
+        self.assertEqual(duty, {'silent': 32.8, 'standard': 52, 'outdoor': 70.6, 'full': 100})
 
     def test_stall_debounce_surviving_fan_and_recovery(self):
         self.cool()
@@ -238,8 +247,8 @@ class SensorAndConfigTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cooling.parse_w1(text)
 
-    def test_silent_and_shutdown_require_explicit_qualification(self):
-        for change in ({'mode':'silent'},{'allow_shutdown':True},{'enabled':True}):
+    def test_activation_and_shutdown_require_explicit_qualification(self):
+        for change in ({'commissioned':True},{'allow_shutdown':True},{'enabled':True}):
             c = cooling.defaults()
             c.update(change)
             with self.assertRaises(ValueError):
@@ -262,7 +271,8 @@ class SensorAndConfigTests(unittest.TestCase):
             original = path.read_bytes()
             for payload in ({'operation':'settings','enabled':True},
                             {'operation':'sensor','id':'cpu','enabled':False},
-                            {'operation':'mode','mode':'silent'}):
+                            {'operation':'mode','mode':'unsupported'},
+                            {'operation':'mode','mode':'standard','commissioned':True}):
                 with self.assertRaises(ValueError): cooling.web_update(payload,path)
                 self.assertEqual(path.read_bytes(),original)
 
@@ -279,13 +289,20 @@ class SensorAndConfigTests(unittest.TestCase):
     def test_snapshot_boot_and_staleness_and_public_allowlist(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)/'status.json'
-            cooling.atomic_json(path,dict(monotonic=100,boot_id='a',state='running',mode='quiet',
-                                          private_rom='private',warnings=[]))
+            cooling.atomic_json(path,dict(monotonic=100,boot_id='a',state='running',mode='silent',
+                                          private_rom='private',warnings=[], temperatures={
+                                              'ambient': dict(value_c=0, health='ok', name='private ambient label'),
+                                              'cpu': dict(value_c=51, health='unavailable'),
+                                              'private': dict(value_c=50, health='ok'),
+                                          }))
             self.assertEqual(cooling.status(commissioned(),path,105,'a')['state'],'running')
             self.assertEqual(cooling.status(commissioned(),path,120,'a')['state'],'unavailable')
             self.assertEqual(cooling.status(commissioned(),path,105,'b')['state'],'unavailable')
             with mock.patch.object(cooling,'status',return_value=cooling.read_json(path)):
-                self.assertNotIn('private',json.dumps(cooling.dashboard_summary()))
+                summary = cooling.dashboard_summary()
+                self.assertEqual(summary['ambient_c'], 0)
+                self.assertIsNone(summary['cpu_c'])
+                self.assertNotIn('private', json.dumps(summary))
 
 
 class InterimFanTests(unittest.TestCase):
@@ -301,6 +318,7 @@ class InterimFanTests(unittest.TestCase):
             with mock.patch.multiple(cooling, MANUAL_PATH=path, load_config=mock.Mock(return_value=cfg),
                 locked=mock.Mock(side_effect=lambda _: nullcontext()), boot_id=mock.Mock(return_value='fixture'),
                 force_full=mock.Mock(return_value=True), Tachometers=mock.Mock(return_value=tach),
+                discover=mock.Mock(return_value=[]),
                 ProbeSampler=mock.Mock(side_effect=AssertionError('Probe reader started')),
                 HardwarePWM=mock.Mock(), collect_temperatures=mock.Mock(return_value={}),
                 atomic_json=mock.Mock(), history_record=mock.Mock(), notify=mock.Mock()), \
@@ -312,6 +330,36 @@ class InterimFanTests(unittest.TestCase):
                 self.assertEqual(value['external_temperature'], 'uncommissioned')
                 self.assertEqual(value['warnings'], [])
                 cooling.notify.assert_any_call('READY=1')
+
+    def test_monitored_probes_do_not_control_uncommissioned_fans(self):
+        from contextlib import nullcontext
+        cfg = dict(cooling.defaults(), enabled=True, interface_validated=True)
+        stop = mock.Mock()
+        stop.is_set.side_effect = [False, True]
+        tach = mock.Mock()
+        tach.measurement.return_value = None
+        sampler = mock.Mock()
+        sampler.sample.return_value = {'brick': dict(value_c=66, valid=True, monotonic=time.monotonic())}
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            mock.patch.multiple(
+                cooling, MANUAL_PATH=Path(temp)/'manual.json', load_config=mock.Mock(return_value=cfg),
+                locked=mock.Mock(side_effect=lambda _: nullcontext()), boot_id=mock.Mock(return_value='fixture'),
+                force_full=mock.Mock(return_value=True), Tachometers=mock.Mock(return_value=tach),
+                discover=mock.Mock(return_value=['28-000000dbd04a']), ProbeSampler=mock.Mock(return_value=sampler),
+                HardwarePWM=mock.Mock(), collect_temperatures=mock.Mock(return_value={}),
+                atomic_json=mock.Mock(), history_record=mock.Mock(), notify=mock.Mock()
+            ),
+            mock.patch.object(cooling.threading, 'Event', return_value=stop),
+            mock.patch.object(cooling.signal, 'signal'),
+        ):
+            cooling.run()
+            value = cooling.atomic_json.call_args.args[1]
+            self.assertEqual(value['temperatures']['brick']['value_c'], 66)
+            self.assertEqual(value['external_temperature'], 'monitoring (commissioning)')
+            self.assertFalse(value['thermal_override'])
+            self.assertFalse(value['warnings'])
+            self.assertEqual(value['duty_percent'], 100)
 
     def test_poll_filter_ignores_short_glitches_and_counts_stable_falls(self):
         filt = cooling.FallingEdges()
@@ -375,7 +423,7 @@ class InstallationTests(unittest.TestCase):
             self.assertTrue(c['enabled'])
             self.assertFalse(c['commissioned'])
             self.assertFalse(c['passive_validated'])
-            self.assertEqual(c['mode'],'automatic')
+            self.assertEqual(c['mode'],'silent')
 
     def test_recovered_configuration_without_receipt_is_disarmed(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -398,6 +446,43 @@ class InstallationTests(unittest.TestCase):
             self.assertEqual(path.read_text(),setup.SINGLE+'\n')
             self.assertFalse((root/'etc/pcs/cooling-interface.json').exists())
             self.assertFalse(cooling.load_config(root/'etc/pcs/cooling.json')['enabled'])
+
+    def test_gpio12_install_preserves_assignments_profile_and_unrelated_overlay(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            boot = root/'boot/firmware/config.txt'
+            boot.parent.mkdir(parents=True)
+            leds = 'dtoverlay=ws2812,pcm_pin=21'
+            original = f'[pi4]\n{setup.DUAL}\n{leds}\n{setup.LEGACY_ONEWIRE}\n'
+            boot.write_text(original)
+            path = root/'etc/pcs/cooling.json'
+            legacy = dict(cooling.defaults(), mode='automatic')
+            for sensor in legacy['sensors']:
+                sensor['rom'] = None
+            cooling.atomic_json(path, legacy)
+            armed = setup.install(root, True, False, True, enable_thermal_management=True)
+            self.assertTrue(armed['commissioned'])
+            self.assertEqual(armed['mode'], 'standard')
+            expected = {'ambient': '28-000000dbcf44', 'converter': '28-000000dbefa1', 'brick': '28-000000dbd04a'}
+            self.assertEqual({s['id']: s['rom'] for s in armed['sensors'] if s['kind'] == 'w1'}, expected)
+            self.assertEqual(boot.read_text(), original.replace(setup.LEGACY_ONEWIRE, setup.ONEWIRE))
+            cooling.web_update({'operation': 'mode', 'mode': 'outdoor'}, path)
+            self.assertEqual(cooling.load_config(path)['mode'], 'outdoor')
+            self.assertEqual(setup.install(root, True, False, True)['mode'], 'outdoor')
+            self.assertEqual(setup.install(root)['mode'], 'outdoor')
+            self.assertTrue(cooling.load_config(path)['commissioned'])
+            self.assertEqual(boot.read_text().count(setup.ONEWIRE), 1)
+
+    def test_gpio12_overlay_is_opt_in_and_rejects_conflicts(self):
+        original = setup.DUAL+'\ngpio=5=ip,np\n'
+        prepared = setup.boot_config(original, external_probes=True)
+        self.assertIn(setup.ONEWIRE, prepared)
+        self.assertEqual(setup.boot_config(prepared, external_probes=True), prepared)
+        self.assertEqual(setup.boot_config(original + setup.LEGACY_ONEWIRE+'\n'),
+                         original+setup.LEGACY_ONEWIRE+'\n')
+        for extra in ('gpio=12=op,dh', setup.ONEWIRE+'\n'+setup.LEGACY_ONEWIRE):
+            with self.assertRaises(ValueError):
+                setup.boot_config(original+extra+'\n', external_probes=True)
 
     def test_hardware_overlay_preserves_all_existing_assignments_and_backup(self):
         with tempfile.TemporaryDirectory() as temp:
