@@ -15,11 +15,11 @@ const path=require('node:path');
   page.on('pageerror',error=>issues.push(String(error)));
   await page.goto(base+'/status/#cooling');
   const publicCard=page.locator('#cooling');
-  if(!(await publicCard.textContent()).includes('43.5 °C'))issues.push('public temperature missing');
+  if(!(await publicCard.textContent()).includes('110.3°F / 43.5°C'))issues.push('public temperature missing');
   if(await publicCard.locator('form').count())issues.push('public cooling form present');
   if(javaScriptEnabled){
    await page.goto(base+'/power/#power');
-   await page.locator('#temperature-monitoring').getByText('43.5 °C',{exact:true}).waitFor();
+   await page.locator('#temperature-monitoring').getByText('110.3°F / 43.5°C',{exact:true}).waitFor();
   }
   await page.goto(base+'/admin/cooling');
   if(!page.url().includes('/admin/login'))issues.push('cooling login missing');
@@ -30,6 +30,7 @@ const path=require('node:path');
    await page.goto(base+'/admin/cooling');
    if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))issues.push('cooling overflow '+width);
    if(await page.locator('select[name=mode] option').count()!==4)issues.push('four profiles missing');
+   if(!(await page.locator('.cooling-sensor').allTextContents()).some(text=>text.includes('110.3°F / 43.5°C')))issues.push('admin temperature missing');
    if(await page.locator('form[method=POST]').count()<10)issues.push('cooling forms missing');
    if(await page.locator('input[name=csrf]').count()<10)issues.push('CSRF inputs missing');
    await page.screenshot({path:path.join(out,'cooling-'+width+(javaScriptEnabled?'':'-nojs')+'.png'),fullPage:true});

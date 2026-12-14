@@ -17,7 +17,8 @@
     return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value.toFixed(decimals) + ' ' + suffix : 'Unavailable';
   }
   function temperature(value) {
-    return typeof value === 'number' && value >= -55 && value <= 125 ? value.toFixed(1) + ' °C' : 'Unavailable';
+    if (typeof value !== 'number' || value < -55 || value > 125 || !Number.isFinite(value)) return 'Unavailable';
+    return `${(value * 9 / 5 + 32).toFixed(1)}°F / ${value.toFixed(1)}°C`;
   }
   function safeURL(value) {
     if (typeof value !== 'string') return null;

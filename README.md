@@ -1,7 +1,9 @@
 # Portable Comm Server
 
-PCS v3.0.0 records the as-built [enclosure cooling wiring](docs/cooling-thermal-management.md)
-with three DS18B20 probes on GPIO12 and persistent probe assignments. The Power
+PCS v3.0.1 keeps EM7565 temperature visible when available and runs the enclosure
+fans from the CPU and enclosure probes. The [enclosure cooling guide](docs/cooling-thermal-management.md)
+records the as-built wiring and persistent assignments for the three DS18B20
+probes on GPIO12. The Power
 panel shows public temperature and fan readings. Administrators can select
 Silent, Standard, Outdoor (Aggressive), or Full. Standard follows the hottest
 enclosure probe when automatic control is enabled. The

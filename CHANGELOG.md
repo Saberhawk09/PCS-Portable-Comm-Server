@@ -4,6 +4,14 @@ All notable user-facing PCS changes are recorded here.
 
 ## [Unreleased]
 
+## [3.0.1] - 2026-12-14
+
+- Keep EM7565 temperature monitoring separate from enclosure cooling. An
+  unavailable or high modem temperature no longer overrides the selected fan
+  profile, cancels a fan test, or requests protective shutdown.
+- Keep the CPU, enclosure probe, and fan safeguards active.
+- Show Fahrenheit and Celsius together on the public and admin cooling panels.
+
 ## [3.0.0] - 2026-12-14
 
 - Configure the shared DS18B20 bus on BCM GPIO12 (physical pin 32) and retain

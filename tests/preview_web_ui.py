@@ -63,7 +63,7 @@ pcs.bandwidth_request = lambda *args: {'status': 'LOCAL FIXTURE — unavailable'
 pcs.location_request = lambda *args: {'config': {'enabled': True, 'persist': False, 'latitude': 0, 'longitude': 0}, 'status': {'source': 'Manual'}}
 pcs.cooling_request = lambda *args: dict(config=pcs_cooling.defaults(),
     status=dict(state='LOCAL FIXTURE ONLY: disabled',mode='standard',duty_percent=None,
-                temperatures={},fans=[],warnings=[]),discovered=['28-000000000001'])
+                temperatures={'brick': {'value_c': 43.5}},fans=[],warnings=[]),discovered=['28-000000000001'])
 pcs.change_admin_password = lambda *args: (False, 'Password changes disabled in fixture preview.')
 pcs.AUTH.configured = lambda: True
 pcs.AUTH.verify = lambda password: password == 'ui-preview-password'

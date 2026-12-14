@@ -634,7 +634,7 @@ class RouteSecurityTests(unittest.TestCase):
             self.assertEqual(status, 200)
             card = page.split('id="cooling"', 1)[1].split('</article>', 1)[0]
             self.assertIn('Router/Brick heatsink', card)
-            self.assertIn('0.0 °C', card)
+            self.assertIn('32.0°F / 0.0°C', card)
             self.assertIn('Unavailable', card)
             self.assertNotIn('<form', card)
             self.assertNotIn('28-000000dbd04a', page)
