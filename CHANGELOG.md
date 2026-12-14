@@ -4,6 +4,22 @@ All notable user-facing PCS changes are recorded here.
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-14
+
+- Configure the shared DS18B20 bus on BCM GPIO12 (physical pin 32) and retain
+  GPIO21 for WS2812 PCM output. Explicit hardware setup adopts the installed
+  GPIO12 overlay or migrates the original GPIO5 overlay.
+- Persist the enclosure ambient, main DC regulator and Router/Brick heatsink
+  probe assignments in the cooling configuration and preserve them on reinstall.
+- Add public read-only temperatures and fan status under Power and on the
+  diagnostic status page. Manage fan profiles through the authenticated
+  cooling panel.
+- Add persistent Silent, Standard, Outdoor (Aggressive) and Full profiles.
+  Standard follows the hottest enclosure probe, and protective checks still
+  force full cooling. Enable automatic control explicitly during hardware setup.
+- Continue using software-filtered tach polling with internal pull-ups. Buffer
+  decoupling and extended electrical and GNSS validation remain pending.
+
 ## [2.6.0] - 2026-12-13
 
 - Add optional enclosure fan control on Raspberry Pi 4 PWM1 with independent

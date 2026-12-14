@@ -10,9 +10,10 @@ The deployed controller defaults to 100%. Its authenticated cooling page
 offers supervised, expiring 20–100% requests, a separate expiring 0% stop
 test and immediate return to maximum. It displays requested and applied
 duty, individual RPM and validity, sampling rate and service health.
-The future GPIO5 1-Wire bus remains uncommissioned. The enclosure thermal
-profiles and thermal shutdown remain gated. Native CPU temperature was
-available. The EM7565 temperature was unavailable through the existing
+The enclosure thermal profiles and thermal shutdown remained gated during
+testing. See the [current cooling guide](cooling-thermal-management.md) for
+the subsequent GPIO12 wiring and probe assignments. Native CPU temperature
+was available. The EM7565 temperature was unavailable through the existing
 ModemManager owner during testing.
 
 ## Observations

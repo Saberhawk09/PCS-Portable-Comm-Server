@@ -13,6 +13,14 @@ const path=require('node:path');
   const context=await browser.newContext({javaScriptEnabled});
   const page=await context.newPage();
   page.on('pageerror',error=>issues.push(String(error)));
+  await page.goto(base+'/status/#cooling');
+  const publicCard=page.locator('#cooling');
+  if(!(await publicCard.textContent()).includes('43.5 °C'))issues.push('public temperature missing');
+  if(await publicCard.locator('form').count())issues.push('public cooling form present');
+  if(javaScriptEnabled){
+   await page.goto(base+'/power/#power');
+   await page.locator('#temperature-monitoring').getByText('43.5 °C',{exact:true}).waitFor();
+  }
   await page.goto(base+'/admin/cooling');
   if(!page.url().includes('/admin/login'))issues.push('cooling login missing');
   await page.locator('#password').fill('ui-preview-password');
@@ -21,13 +29,13 @@ const path=require('node:path');
    await page.setViewportSize({width,height:1000});
    await page.goto(base+'/admin/cooling');
    if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))issues.push('cooling overflow '+width);
-   if(!await page.locator('option[value=silent]').evaluate(option=>option.disabled))issues.push('silent gate missing');
+   if(await page.locator('select[name=mode] option').count()!==4)issues.push('four profiles missing');
    if(await page.locator('form[method=POST]').count()<10)issues.push('cooling forms missing');
    if(await page.locator('input[name=csrf]').count()<10)issues.push('CSRF inputs missing');
    await page.screenshot({path:path.join(out,'cooling-'+width+(javaScriptEnabled?'':'-nojs')+'.png'),fullPage:true});
   }
-  await page.locator('select[name=mode]').selectOption('maximum');
-  await page.getByRole('button',{name:'Save mode',exact:true}).click();
+  await page.locator('select[name=mode]').selectOption('outdoor');
+  await page.getByRole('button',{name:'Save fan profile',exact:true}).click();
   if(!page.url().includes('saved=1'))issues.push('mode POST failed');
   await context.close();
  }

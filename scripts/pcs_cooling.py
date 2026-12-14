@@ -31,12 +31,19 @@ PWM = Path('/sys/class/pwm/pwmchip0/pwm1')
 MODEM = Path('/run/pcs-modem/temperature.json')
 INTERFACE = Path('/etc/pcs/cooling-interface.json')
 PERIOD_NS = 40_000
-MODES = ('automatic', 'quiet', 'silent', 'maximum')
+PROFILES = {'silent': 'Silent', 'standard': 'Standard', 'outdoor': 'Outdoor (Aggressive)', 'full': 'Full'}
+LEGACY_MODES = {'automatic': 'standard', 'quiet': 'silent', 'maximum': 'full'}
+PUBLIC_TEMPERATURES = ('ambient', 'converter', 'brick', 'cpu', 'modem')
 MANUAL_PATH = RUNTIME / 'manual.json'
 WINDOW_SECONDS = 5
 MAX_MANUAL_SECONDS = 90
 MAX_STOP_SECONDS = 20
 ROM = re.compile(r'28-[0-9a-f]{12}')
+ENCLOSURE_PROBE_ROMS = {
+    'ambient': '28-000000dbcf44',
+    'converter': '28-000000dbefa1',
+    'brick': '28-000000dbd04a',
+}
 
 
 def defaults():
@@ -44,14 +51,14 @@ def defaults():
     for ident, name, kind, start, full in (
         ('cpu', 'Raspberry Pi CPU', 'cpu', 50, 75),
         ('modem', 'EM7565 modem', 'modem', 45, 70),
-        ('brick', 'Brick heatsink', 'w1', 40, 60),
-        ('converter', '12V converter heatsink', 'w1', 45, 65),
+        ('brick', 'Router/Brick heatsink', 'w1', 40, 60),
+        ('converter', 'Main DC regulator heatsink', 'w1', 45, 65),
         ('ambient', 'Enclosure ambient', 'w1', 30, 45),
     ):
-        sensors.append(dict(id=ident, name=name, kind=kind, rom=None,
+        sensors.append(dict(id=ident, name=name, kind=kind, rom=ENCLOSURE_PROBE_ROMS.get(ident),
                             enabled=True, required=True, start_c=start,
                             full_c=full, critical_c=None))
-    return dict(version=1, enabled=False, commissioned=False, mode='automatic', modem_source='modemmanager',
+    return dict(version=1, enabled=False, commissioned=False, mode='standard', modem_source='modemmanager',
                 interface_validated=False, pwm_inverted=False,
                 passive_validated=False, critical_validated=False,
                 allow_shutdown=False, minimum_duty=20, hysteresis_c=3,
@@ -76,8 +83,12 @@ def validate(raw):
                 'passive_validated', 'critical_validated', 'allow_shutdown'):
         if type(c[key]) is not bool:
             raise ValueError(f'{key} must be boolean')
-    if c['mode'] not in MODES:
-        raise ValueError('Unknown cooling mode')
+    mode = c['mode']
+    if not isinstance(mode, str) or mode not in (PROFILES.keys() | LEGACY_MODES.keys()):
+        raise ValueError('Unknown cooling profile')
+    c['mode'] = LEGACY_MODES.get(mode, mode)
+    if mode == 'quiet':
+        c['passive_validated'] = False
     if c['modem_source'] not in ('modemmanager', 'external-cache'):
         raise ValueError('Unknown modem telemetry owner')
     for key, low, high in (
@@ -125,8 +136,6 @@ def validate(raw):
         raise ValueError('Commissioning requires a verified electrical interface and assigned required probes')
     if c['enabled'] and not c['interface_validated']:
         raise ValueError('Verify interface polarity and fail-safe behavior before activation')
-    if c['mode'] == 'silent' and not (c['commissioned'] and c['passive_validated']):
-        raise ValueError('Silent mode requires commissioned sensors and validated passive cooling')
     if c['allow_shutdown'] and (not c['commissioned'] or not c['critical_validated'] or not any(
         s['enabled'] and s['critical_c'] is not None for s in c['sensors'])):
         raise ValueError('Shutdown requires separately validated critical thresholds')
@@ -349,6 +358,17 @@ class ProbeSampler:
         self.thread.join(timeout=1)
 
 
+def temperature_status(sensor, reading, now, stale_seconds):
+    try:
+        value = number(reading.get('value_c'), -55, 125)
+        age = now - number(reading.get('monotonic'), 0, 1e12)
+        if reading.get('valid') is True and 0 <= age <= stale_seconds:
+            return dict(name=sensor['name'], value_c=value, health='ok')
+    except ValueError:
+        pass
+    return dict(name=sensor['name'], value_c=None, health='unavailable')
+
+
 class Controller:
     """Deterministic policy. Time and measurements are supplied by the caller."""
     def __init__(self, failed=()):
@@ -369,20 +389,15 @@ class Controller:
             self.started = self.running_since = now
         dt = 0 if self.last is None else max(0, min(now-self.last, 5))
         self.last = now
-        warnings, temperatures, demands = [], {}, {}
+        warnings, temperatures, demands, enclosure_values = [], {}, {}, {}
+        mode = c['mode']
         for s in c['sensors']:
             if not s['enabled']:
                 continue
-            r = readings.get(s['id'], {})
-            try:
-                value = number(r.get('value_c'), -55, 125)
-                age = now - number(r.get('monotonic'), 0, 1e12)
-                valid = r.get('valid') is True and 0 <= age <= c['stale_seconds']
-            except ValueError:
-                value, valid = None, False
-            temperatures[s['id']] = dict(name=s['name'], value_c=value if valid else None,
-                                          health='ok' if valid else 'unavailable')
-            if not valid:
+            reading = temperature_status(s, readings.get(s['id'], {}), now, c['stale_seconds'])
+            temperatures[s['id']] = reading
+            value = reading['value_c']
+            if value is None:
                 self.critical_since.pop(s['id'], None)
                 warnings.append(s['id'] + ': temperature unavailable')
                 demands[s['id']] = 100
@@ -391,17 +406,29 @@ class Controller:
             hot = value > s['start_c'] - c['hysteresis_c'] if hot else value >= s['start_c']
             self.hot[s['id']] = hot
             fraction = max(0, min(1, (value-s['start_c']) / (s['full_c']-s['start_c'])))
-            if c['mode'] == 'quiet':
+            if mode == 'silent':
                 fraction *= fraction
+            elif mode == 'outdoor':
+                fraction = math.sqrt(fraction)
             demand = 0 if not hot else c['minimum_duty'] + (100-c['minimum_duty'])*fraction
             demands[s['id']] = demand
             if value >= s['full_c']:
                 warnings.append(s['id'] + ': full cooling temperature reached')
+            elif s['kind'] == 'w1':
+                # Below emergency thresholds, select the hottest enclosure
+                # probe by measured temperature, with demand as a tie-breaker.
+                enclosure_values[s['id']] = value
             if s['critical_c'] is not None and value >= s['critical_c']:
                 self.critical_since.setdefault(s['id'], now)
                 warnings.append(s['id'] + ': critical temperature')
             else:
                 self.critical_since.pop(s['id'], None)
+
+        hottest = None
+        if enclosure_values:
+            hottest = max(enclosure_values, key=lambda ident: (enclosure_values[ident], demands[ident]))
+            for ident in enclosure_values.keys() - {hottest}:
+                del demands[ident]
 
         fans = []
         for index in range(2):
@@ -437,25 +464,22 @@ class Controller:
             if index in self.failed or unexpected:
                 warnings.append(f'Fan {index+1}: {state}')
             fans.append(dict(rpm=rpm, state=state))
-        controlling = max(demands, key=demands.get) if demands else None
+        controlling = max(demands, key=lambda ident: (demands[ident], ident == hottest), default=None)
         target = demands.get(controlling, 100)
         startup = now-self.started < c['startup_grace_seconds']
         unavailable = any('unavailable' in w for w in warnings)
         emergency = target >= 100 or bool(self.failed) or startup or not c['commissioned']
-        if c['mode'] != 'silent':
-            target = max(c['minimum_duty'], target)
-        if c['mode'] == 'maximum' or test or emergency:
+        if mode != 'silent' or not c['passive_validated']:
+            target = max(c['minimum_duty'], 40 if mode == 'outdoor' else 0, target)
+        if mode == 'full' or test or emergency:
             target = 100
-        if c['mode'] == 'silent' and not (c['passive_validated'] and c['commissioned']):
-            target = 100
-            warnings.append('Silent mode commissioning incomplete')
         if self.duty == 0 and target > 0:
             self.running_since = now
             self.boost_until = now+c['boost_seconds']
         boosting = target > 0 and now < self.boost_until
         if boosting:
             target = 100
-        if emergency or test or boosting or c['mode'] == 'maximum':
+        if emergency or test or boosting or mode == 'full':
             duty = 100.0
         else:
             change = c['slew_percent_per_second']*dt
@@ -473,7 +497,7 @@ class Controller:
         return dict(state='commissioning' if not c['commissioned'] else
                     'failsafe' if unavailable or self.failed else 'startup' if startup else
                     'thermal override' if emergency else 'stopped' if duty == 0 else 'running',
-                    mode=c['mode'], duty_percent=round(duty, 2), fans=fans,
+                    mode=mode, duty_percent=round(duty, 2), fans=fans,
                     temperatures=temperatures, controlling_source=controlling,
                     thermal_override=emergency, warnings=warnings, shutdown=shutdown)
 
@@ -701,7 +725,7 @@ class InterimFans:
             self.zero_windows = [0, 0]
             self.good_windows = [0, 0]
             fans = [dict(rpm=None, valid=False, state='measuring') for _ in range(2)]
-        return dict(state='fan commissioning', mode='manual' if target != 100 else 'maximum',
+        return dict(state='fan commissioning', mode='manual' if target != 100 else 'full',
                     duty_percent=target, requested_percent=requested, fans=fans,
                     manual_remaining_seconds=max(0, math.ceil(lease['until']-now)) if lease and not cancelled else 0,
                     tachometer=measurement or {}, cooling_faults=list(self.faults.values()),
@@ -712,7 +736,7 @@ class InterimFans:
 def status(config=None, path=STATUS, now=None, boot=None):
     c = load_config() if config is None else config
     if not c['enabled']:
-        return dict(state='disabled', mode=c['mode'], duty_percent=None,
+        return dict(state='disabled', mode=c['mode'], profile=c['mode'], duty_percent=None,
                     warnings=[], fans=[], temperatures={}, thermal_override=False,
                     external_temperature='uncommissioned', service_health='disabled')
     value = read_json(path)
@@ -721,12 +745,12 @@ def status(config=None, path=STATUS, now=None, boot=None):
     guard_value = read_json(GUARD_STATUS)
     if fresh(guard_value, stamp, boot, 5) and (not fresh(value, stamp, boot, 10) or
         guard_value['monotonic'] > value['monotonic']):
-        return guard_value
+        return dict(guard_value, profile=c['mode'])
     if not fresh(value, stamp, boot, 10):
-        return dict(state='unavailable', mode=c['mode'], duty_percent=None,
+        return dict(state='unavailable', mode=c['mode'], profile=c['mode'], duty_percent=None,
                     warnings=['Cooling controller telemetry unavailable'], fans=[], temperatures={},
                     thermal_override=True, service_health='unavailable')
-    return value
+    return dict(value, profile=c['mode'])
 
 
 def notify(message):
@@ -757,12 +781,23 @@ def dashboard_summary():
     except (OSError, ValueError, TypeError):
         value = dict(state='configuration error', warnings=['Cooling configuration invalid'])
     fans = value.get('fans', [])
+    temperatures = value.get('temperatures', {})
+    public_temperatures = {}
+    for ident in PUBLIC_TEMPERATURES:
+        reading = temperatures.get(ident, {})
+        measurement = reading.get('value_c')
+        public_temperatures[f'{ident}_c'] = (
+            round(measurement, 1) if reading.get('health') == 'ok'
+            and type(measurement) in (int, float) and -55 <= measurement <= 125 else None
+        )
     return dict(status='warn' if value.get('warnings') or value.get('state') in ('unavailable', 'configuration error') else 'ok',
                 state=value.get('state'), mode=value.get('mode'), duty_percent=value.get('duty_percent'),
+                profile=PROFILES.get(value.get('profile')),
+                external_temperature=value.get('external_temperature'),
                 fan1_rpm=fans[0].get('rpm') if len(fans) > 0 else None,
                 fan2_rpm=fans[1].get('rpm') if len(fans) > 1 else None,
                 thermal_override=value.get('thermal_override', False),
-                warning_count=len(value.get('warnings', [])))
+                warning_count=len(value.get('warnings', [])), **public_temperatures)
 
 
 def guard():
@@ -866,28 +901,36 @@ def run():
                 if c != previous_config:
                     controller = Controller(controller.failed)
                     previous_config = c
-                if c['commissioned'] and probes is None:
-                    probes = ProbeSampler(c, boot)
-                elif not c['commissioned'] and probes is not None:
-                    probes.close()
-                    probes = None
+                if probes is None:
+                    assigned = {s['rom'] for s in c['sensors'] if s['kind'] == 'w1' and s['enabled']}
+                    if c['commissioned'] or assigned.intersection(discover()):
+                        probes = ProbeSampler(c, boot)
                 native = dict(c, sensors=[s for s in c['sensors'] if s['kind'] != 'w1'])
                 readings = collect_temperatures(native, time.monotonic(), boot)
+                probe_readings = probes.sample(c) if probes else {}
                 now = time.monotonic()
                 if c['commissioned']:
-                    readings.update(probes.sample(c))
+                    readings.update(probe_readings)
                     test = read_json(RUNTIME/'test.json', {})
                     testing = fresh(test, now, boot, 60) and now < test.get('until', 0)
                     value = controller.step(c, readings, tach.sample(), now, testing)
                     value.update(external_temperature='commissioned', service_health='running', test_active=testing)
                 else:
                     temperatures = {
-                        s['id']: dict(name=s['name'], value_c=readings[s['id']]['value_c'],
-                                      health='ok' if readings[s['id']]['valid'] else 'unavailable')
-                        for s in native['sensors'] if s['id'] in readings
+                        s['id']: temperature_status(s, readings.get(s['id'], {}), now, c['stale_seconds'])
+                        for s in native['sensors'] if s['enabled']
                     }
                     old_duty = interim.duty
-                    value = interim.step(c, now, manual_request(now, boot), tach.measurement(now), temperatures)
+                    lease = None if c['mode'] == 'full' else manual_request(now, boot)
+                    value = interim.step(c, now, lease, tach.measurement(now), temperatures)
+                    # Read probes during placement without using them in fan tests.
+                    external = {
+                        s['id']: temperature_status(s, probe_readings.get(s['id'], {}), now, c['stale_seconds'])
+                        for s in c['sensors'] if s['kind'] == 'w1' and s['enabled']
+                    }
+                    value['temperatures'].update(external)
+                    if any(reading['health'] == 'ok' for reading in external.values()):
+                        value['external_temperature'] = 'monitoring (commissioning)'
                     value['test_active'] = value['manual_remaining_seconds'] > 0
                     if interim.duty != old_duty:
                         tach.reset_window(reduced_speed=interim.duty < 100)
@@ -933,12 +976,11 @@ def web_update(payload, path=CONFIG):
     op = payload.get('operation')
     if op == 'maximum' and set(payload) == {'operation'}:
         MANUAL_PATH.unlink(missing_ok=True)
-        if c['commissioned']:
-            c['mode'] = 'maximum'
-            atomic_json(path, validate(c))
+        c['mode'] = 'full'
+        atomic_json(path, validate(c))
         return
     if op in ('manual', 'stop-test'):
-        if not c['enabled'] or c['commissioned'] or payload.get('confirm') != 'yes':
+        if not c['enabled'] or c['commissioned'] or c['mode'] == 'full' or payload.get('confirm') != 'yes':
             raise ValueError('Temporary PWM requires an active interim controller and supervision')
         if op == 'manual' and set(payload) == {'operation', 'percent', 'seconds', 'confirm'}:
             duty = number(float(payload['percent']), 20, 100)
@@ -961,9 +1003,10 @@ def web_update(payload, path=CONFIG):
                     until=now+duration, duty_percent=duty), 0o600)
         return
     if op == 'mode' and set(payload) == {'operation', 'mode'}:
-        if not c['commissioned'] and payload['mode'] != 'maximum':
-            raise ValueError('Thermal profiles require commissioned external probes')
         c['mode'] = payload['mode']
+        c = validate(c)
+        if c['mode'] == 'full':
+            MANUAL_PATH.unlink(missing_ok=True)
     elif op == 'settings' and set(payload) <= {'operation', 'minimum_duty', 'hysteresis_c'}:
         for key in ('minimum_duty', 'hysteresis_c'):
             if key in payload:
@@ -987,8 +1030,6 @@ def web_update(payload, path=CONFIG):
                 s[key] = v
         # Changes invalidate prior qualification for passive/critical safety.
         c['passive_validated'] = c['critical_validated'] = c['allow_shutdown'] = False
-        if c['mode'] == 'silent':
-            c['mode'] = 'automatic'
     elif op == 'defaults' and set(payload) == {'operation', 'confirm'} and payload['confirm'] == 'yes':
         d = defaults()
         for key in ('mode', 'minimum_duty', 'hysteresis_c', 'slew_percent_per_second'):
