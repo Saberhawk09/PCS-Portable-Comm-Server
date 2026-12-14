@@ -6,7 +6,14 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 const source = path.join(__dirname, '../web/pcs-home/js/pcs.js');
-const {viewModel, safeURL} = require(source);
+const {viewModel, safeURL, temperature} = require(source);
+
+test('cooling temperatures show Fahrenheit and Celsius in one field', () => {
+  assert.equal(temperature(0), '32.0°F / 0.0°C');
+  assert.equal(temperature(-40), '-40.0°F / -40.0°C');
+  assert.equal(temperature(null), 'Unavailable');
+  assert.equal(temperature(NaN), 'Unavailable');
+});
 
 test('dedicated GNSS timing diagnostics remain separate from Manual position', () => {
   const model = viewModel({gnss: {fix: 'Manual', receiver: {mode: 'neo-f10n', diagnostic: 'PPS present; UTC invalid'}},

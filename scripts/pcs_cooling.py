@@ -396,6 +396,9 @@ class Controller:
                 continue
             reading = temperature_status(s, readings.get(s['id'], {}), now, c['stale_seconds'])
             temperatures[s['id']] = reading
+            if s['kind'] == 'modem':
+                # The sealed EM7565 enclosure is cooled independently.
+                continue
             value = reading['value_c']
             if value is None:
                 self.critical_since.pop(s['id'], None)
@@ -696,7 +699,7 @@ class InterimFans:
         unavailable = (measurement is not None and None in rates) or (measurement is None and not grace)
         hot = any(temperatures[s['id']]['value_c'] is not None and
                   temperatures[s['id']]['value_c'] >= s['full_c']
-                  for s in c['sensors'] if s['id'] in temperatures)
+                  for s in c['sensors'] if s['kind'] != 'modem' and s['id'] in temperatures)
         if lease and (unavailable or self.faults or hot):
             self.cancelled = lease['monotonic']
         cancelled = lease and self.cancelled == lease['monotonic']
@@ -705,7 +708,7 @@ class InterimFans:
         if unavailable:
             warnings.append((measurement or {}).get('reason') or 'Tachometer measurement unavailable or implausible')
         if hot:
-            warnings.append('CPU or modem temperature requires full cooling')
+            warnings.append('CPU temperature requires full cooling')
         fans = []
         for i, rpm in enumerate(rates):
             if i in self.faults:

@@ -56,14 +56,32 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(self.step(0)['duty_percent'], 100)
         self.assertEqual(self.cool()['duty_percent'], 20)
 
-    def test_each_source_independently_reaches_full(self):
+    def test_each_control_source_independently_reaches_full(self):
         for source in self.c['sensors']:
+            if source['kind'] == 'modem':
+                continue
             self.engine = cooling.Controller()
             self.cool()
             value = self.step(40, **{source['id']: source['full_c']})
             self.assertEqual(value['duty_percent'], 100, source['id'])
             self.assertEqual(value['controlling_source'], source['id'])
             self.assertTrue(value['thermal_override'])
+
+    def test_modem_is_monitoring_only_even_with_a_legacy_critical_threshold(self):
+        modem = next(s for s in self.c['sensors'] if s['kind'] == 'modem')
+        modem['critical_c'] = 80
+        self.c.update(allow_shutdown=True, critical_validated=True, shutdown_seconds=30)
+        self.c = cooling.validate(self.c)
+        self.cool()
+        for now in (40, 72):
+            result = self.step(now, modem=90)
+            self.assertEqual(result['duty_percent'], 20)
+            self.assertEqual(result['temperatures']['modem']['value_c'], 90)
+            self.assertFalse(result['shutdown'])
+        result = self.step(74, modem=None)
+        self.assertEqual(result['duty_percent'], 20)
+        self.assertEqual(result['temperatures']['modem']['health'], 'unavailable')
+        self.assertFalse(result['warnings'])
 
     def test_highest_demand_wins(self):
         self.cool()
@@ -378,6 +396,17 @@ class InterimFanTests(unittest.TestCase):
         self.assertEqual(result['cooling_faults'],[])
         self.assertFalse(result['fans'][0]['valid'])
         self.assertEqual(engine.step(config,25,lease,dict(monotonic=25,rpm=[1700,1700]),{})['duty_percent'],100)
+
+    def test_hot_modem_does_not_cancel_a_fan_test_but_hot_cpu_does(self):
+        engine = cooling.InterimFans(0)
+        lease = dict(duty_percent=20, monotonic=10, until=60)
+        temperatures = {'modem': {'value_c': 95}, 'cpu': {'value_c': 40}}
+        result = engine.step(cooling.defaults(), 10, lease, dict(monotonic=9, rpm=[1700, 1700]), temperatures)
+        self.assertEqual(result['duty_percent'], 20)
+        temperatures['cpu']['value_c'] = 75
+        result = engine.step(cooling.defaults(), 11, lease, dict(monotonic=11, rpm=[550, 550]), temperatures)
+        self.assertEqual(result['duty_percent'], 100)
+        self.assertTrue(result['thermal_override'])
 
     def test_stops_are_not_faults_and_two_distinct_running_windows_are_required(self):
         engine = cooling.InterimFans(0)

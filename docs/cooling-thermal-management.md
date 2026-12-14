@@ -86,15 +86,16 @@ commissioning, temporarily select
 while supervising. A confirmed stop allows a supervised direct restart at 20%.
 The maximum cooling action cancels the test. Test requests expire on a monotonic
 clock, are cleared at controller start and are cancelled if tach data becomes
-invalid, a fan fails or CPU/modem temperature requires full cooling. Missing
+invalid, a fan fails or CPU temperature requires full cooling. Missing
 DS18B20 probes raise no alarm during fan-only commissioning. Selecting Full
 cancels temporary tests and holds both fans at 100%.
 
 Before commissioning, verify each detected ROM against its physical placement
-and check all five temperature sources and both tach channels. The admin page
+and check the CPU, all three enclosure probes and both tach channels. The admin page
 lists native kernel device IDs. The public Power tab and `/status/#cooling`
 show cached temperature, profile, duty and RPM readings without requiring
-sign-in. Profile and sensor edits require an administrator session.
+sign-in. Temperature fields show Fahrenheit and Celsius together. Profile
+and sensor edits require an administrator session.
 
 Add `--enable-thermal-management` to the hardware and probe installer command
 to enable automatic control after the acceptance checks. On an existing hardware
@@ -115,7 +116,7 @@ sudo systemctl start pcs-cooling.service pcs-cooling-guard.timer
 | Outdoor (Aggressive) | Runs at a minimum of 40% duty and ramps more aggressively. |
 | Full | Runs both fans at 100% continuously. |
 
-CPU and modem protections, per-probe high limits, invalid required readings
+CPU protection, per-probe high limits, invalid required readings
 and confirmed fan failures can demand full duty regardless of the selected
 profile. The selected profile is also preserved on reinstall. Private recovery
 requires revalidating hardware activation before the profile takes effect.
@@ -123,8 +124,8 @@ requires revalidating hardware activation before the profile takes effect.
 The web page provides profiles, minimum duty, hysteresis, sensor names and ROMs,
 thresholds, additional probes, optional-probe enablement, a 30-second maximum
 fan test, and default restoration. It cannot activate hardware, change electrical
-polarity, certify passive cooling or arm shutdown. Five initial safety roles
-stay enabled/required. Every enabled extra probe is expected and also fails
+polarity, certify passive cooling or arm shutdown. The CPU and the three
+enclosure probes stay enabled and required. Every enabled extra probe fails
 toward full cooling. Additional probes require no extra GPIO or code changes.
 For larger buses, increase the stale limit to cover a complete conversion cycle
 (at least one second per enabled probe plus five seconds; maximum 60 seconds).
@@ -138,8 +139,10 @@ compare scratchpad and `t=` values, and reject malformed, uninitialized 85 C,
 all-zero, out-of-range and known disconnect values. Stable valid temperatures
 are allowed; freshness describes the measurement, not whether it changed.
 
-Live inspection found no existing EM7565 temperature producer. The new single
-`pcs-modem-temperature.service` publishes `/run/pcs-modem/temperature.json`.
+The EM7565 sits in a sealed metal housing with its own heatsink. Its temperature
+is monitoring only and does not affect enclosure cooling, fan tests or
+protective shutdown. `pcs-modem-temperature.service` publishes
+`/run/pcs-modem/temperature.json` for display when the modem reports a temperature.
 It sends only `AT!GSTATUS?` through the existing ModemManager owner's serialized
 D-Bus interface every five seconds, binding its existing unique service owner
 and requiring exactly one EM7565. It never opens a serial/QMI/MBIM port, enables
@@ -148,32 +151,29 @@ temperature, validity, boot ID and monotonic measurement timestamp. Raw radio
 and cell data is never saved or logged. Collector locking prevents duplicates.
 
 Some ModemManager builds restrict `Command` to debug mode or a build option.
-If unavailable, no direct-port fallback occurs: the cache reports invalid and
-cooling remains full. **Owner-supported command access is a commissioning gate.**
-Do not turn on production debug logging just to clear that gate. If an existing
-producer is later identified, locally select `modem_source="external-cache"`;
+If unavailable, the cache reports invalid and the web panel shows Unavailable.
+If an external producer becomes available, locally select `modem_source="external-cache"`;
 the new publisher exits and that owner must atomically publish this contract:
 
 ```json
 {"boot_id":"current Linux boot UUID","monotonic":12345.5,"valid":true,"temperature_c":48.0}
 ```
 
-Cooling consumes only the cache. Never refresh timestamps on old measurements.
-Missing, wrong-boot, future-dated, stale or invalid readings command full cooling.
+The web panel uses only fresh readings from this cache. Missing, wrong-boot,
+future-dated, stale or invalid CPU or enclosure readings command full cooling.
 
 ## Modes, thresholds and faults
 
 | Source | Ramp start | Full cooling |
 | --- | ---: | ---: |
 | Pi CPU | 50 C | 75 C |
-| EM7565 | 45 C | 70 C |
 | Brick heatsink | 40 C | 60 C |
 | Main 12V converter | 45 C | 65 C |
 | Enclosure ambient | 30 C | 45 C |
 
 These provisional values are used for commissioning. Standard applies a linear
-ramp to the hottest enclosure probe with a default 20% floor. CPU and modem
-demand and every source's full-temperature limit can override that curve.
+ramp to the hottest enclosure probe with a default 20% floor. CPU demand and
+enclosure high-temperature limits can override that curve.
 Silent uses a quadratic ramp and permits fan stop only with separate passive
 validation. Outdoor raises the running floor and ramps faster. Full commands
 100% duty.
@@ -249,7 +249,7 @@ down. Settings changes reset policy timers and startup checks.
 
 Validate PWM0 before/after PWM1 and electrically measure 100 Hz versus 25 kHz;
 measure both fan RPMs, stop/restart, inversion and power-loss defaults; identify
-three probes; exercise independent demand from all five sources; test all modes,
+three probes; exercise independent demand from the CPU and all three probes; test all modes,
 fan unplug/stall, CRC errors, sensor disconnect/staleness, SIGTERM/SIGKILL,
 process freeze, independent supervisor, watchdog and reboot. Confirm networking,
 APRS, GNSS/PPS, modem, power monitoring, displays and indicators remain healthy.

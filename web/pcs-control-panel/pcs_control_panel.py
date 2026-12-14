@@ -717,7 +717,9 @@ def public_card(title: str, section: dict, fields: list[tuple[str, str, object]]
 
 
 def temperature_text(value):
-    return f'{value:.1f} °C' if type(value) in (int, float) and -55 <= value <= 125 else 'Unavailable'
+    if type(value) in (int, float) and -55 <= value <= 125:
+        return f'{value * 9 / 5 + 32:.1f}°F / {value:.1f}°C'
+    return 'Unavailable'
 
 
 def public_cooling_card(cooling):
@@ -1349,6 +1351,10 @@ def render_cooling_page(data, csrf, error='', notice=''):
     for sensor in c.get('sensors', []):
         reading = s.get('temperatures', {}).get(sensor['id'], {})
         value = reading.get('value_c')
+        if sensor['kind'] == 'modem':
+            content += (f'<div class="pair"><span>{esc(sensor["name"])} (monitoring only)</span>'
+                        f'<strong>{esc(temperature_text(value))}</strong></div>')
+            continue
         fields = f'<input type="hidden" name="id" value="{esc(sensor["id"])}"><label>Name<input name="name" maxlength="64" required value="{esc(sensor["name"])}"></label>'
         if sensor['kind'] == 'w1':
             fields += f'<label>DS18B20 hardware ID<input name="rom" pattern="28-[0-9a-f]{{12}}" value="{esc(sensor.get("rom") or "")}"></label>'
