@@ -171,18 +171,18 @@ Missing, wrong-boot, future-dated, stale or invalid readings command full coolin
 | Main 12V converter | 45 C | 65 C |
 | Enclosure ambient | 30 C | 45 C |
 
-These are provisional commissioning values, not component ratings. Highest
-individual demand wins; status identifies its source. Automatic uses a linear
-ramp with a 20% floor. Quiet uses a quadratic ramp between the same endpoints,
-keeping lower airflow longer while reaching 100% at the same full temperature.
-Maximum is continuously 100%. Silent permits 0% below all ramp starts only
-after local `commissioned=true` and `passive_validated=true` qualification.
+These provisional values are used for commissioning. Standard applies a linear
+ramp to the hottest enclosure probe with a default 20% floor. CPU and modem
+demand and every source's full-temperature limit can override that curve.
+Silent uses a quadratic ramp and permits fan stop only with separate passive
+validation. Outdoor raises the running floor and ramps faster. Full commands
+100% duty.
 
 Default hysteresis is 3 C. Normal slew is limited to 5 percentage points/second;
 emergencies, unavailable expected temperatures and fan faults escalate immediately.
-The future thermal policy supports a startup boost, disabled by default after
-the direct 20% restart test. Thermal mode persists across reboots. Startup always
-requires fresh telemetry. The dedicated Pi-cooler policy is unchanged.
+Startup always requires fresh telemetry. The optional startup boost defaults
+to zero after the direct 20% restart test. The dedicated Pi cooler runs
+independently.
 
 Tach polls both inputs in one lgpio loop with a nominal 500 µs sleep. It
 requires three consecutive matching samples, counts filtered falling edges,
@@ -200,11 +200,13 @@ without claiming a fan stalled. A valid zero-pulse fault may indicate a
 stationary rotor or an open tach lead. Each confirmed incident can produce one buzzer
 warning, subject to mute and existing priorities. Playback logs the time,
 reason, fan, applied duty, RPM and sample rate. The web panel shows active
-faults. The future thermal policy retains its underperformance thresholds.
+faults. Adaptive operation uses the configured minimum RPM fraction and
+debounce times to detect underperformance.
 
-Sensor changes disarm passive and critical qualification and return Silent to
-Automatic. Default restoration keeps names, ROMs and electrical setup but
-restores provisional curves and Automatic mode and disarms critical shutdown.
+Sensor changes disarm passive and critical qualification. Silent then uses the
+running duty floor. Restoring defaults restores the provisional curves and
+Standard profile and disarms critical shutdown. It preserves the saved names,
+ROMs and electrical setup.
 
 ## Supervision, reporting and limits
 
@@ -226,8 +228,9 @@ unqualified DMA fallback is installed; stop commissioning if independent
 hardware PWM proves unsuitable and qualify an alternative separately.
 
 The sole existing dashboard snapshot writer adds cooling summary/health to
-public/admin data. Public projection excludes names, ROMs and configuration.
-Detailed status remains authenticated; zero and unavailable remain distinct.
+public/admin data. The public projection uses fixed temperature labels and
+preserves the distinction between a zero reading and an unavailable one.
+Custom names, ROMs, detailed warnings, and configuration require sign-in.
 Warnings also join existing GPIO health, annunciators and buzzer mechanisms.
 Transitions go to the system journal. One compact history sample per minute is
 stored in `/var/log/pcs/cooling`, retaining 14 daily files; each contains
