@@ -4,6 +4,12 @@ All notable user-facing PCS changes are recorded here.
 
 ## [Unreleased]
 
+## [3.1.1] - 2026-12-16
+
+- Raise the dedicated GPIO18 Raspberry Pi cooler's minimum duty from 40% to
+  50%. The enclosure fans use their own profile and default to a 20% minimum
+  on Standard.
+
 ## [3.1.0] - 2026-12-14
 
 - Stabilize automatic fan speed by evaluating distinct tachometer windows and

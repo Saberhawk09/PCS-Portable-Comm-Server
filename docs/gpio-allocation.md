@@ -114,7 +114,7 @@ sudo python3 scripts/pcs_gpio.py demo fan --fan-duty 100 --hardware --apply
 The real backends expect the Raspberry Pi OS `gpiozero` and `spidev` Python
 modules plus `rpi_ws281x` for the LEDs. Run `check` before commissioning.
 
-The persistent fan service uses a conservative 40/55/70/85/100% curve at
+The dedicated GPIO18 Pi cooler uses a 50/55/70/85/100% curve at
 0/45/55/65/75 C with 3 C downshift hysteresis. Missing temperature data and
 service startup/shutdown force 100% duty. Install it with
 `scripts/setup-gpio-fan.sh --install`; one reboot is normally required for the

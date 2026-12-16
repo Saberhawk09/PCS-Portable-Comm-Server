@@ -118,7 +118,7 @@ FAN_FAILSAFE_DUTY = 100
 FAN_HYSTERESIS_C = 3
 FAN_POLL_SECONDS = 5.0
 FAN_CURVE: tuple[tuple[int, int], ...] = (
-    (0, 40),
+    (0, 50),
     (45, 55),
     (55, 70),
     (65, 85),
