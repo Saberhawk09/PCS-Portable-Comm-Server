@@ -1,7 +1,8 @@
 # Portable Comm Server
 
-PCS v3.1.0 stabilizes automatic fan speed across brief tachometer and probe
-read errors. The cooling panel keeps EM7565 temperature visible when available and runs the enclosure
+PCS v3.1.1 raises the dedicated Raspberry Pi cooler's minimum duty to 50%.
+The Standard profile starts the enclosure fans at 20%. The cooling panel
+keeps EM7565 temperature visible when available and runs the enclosure
 fans from the CPU and enclosure probes. The [enclosure cooling guide](docs/cooling-thermal-management.md)
 records the as-built wiring and persistent assignments for the three DS18B20
 probes on GPIO12. The Power

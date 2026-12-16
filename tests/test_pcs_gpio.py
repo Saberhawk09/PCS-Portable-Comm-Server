@@ -353,13 +353,14 @@ class PcsGpioTests(unittest.TestCase):
 
     def test_fan_curve_is_conservative_hysteretic_and_fail_safe(self):
         self.assertEqual(pcs_gpio.fan_duty_for_temperature(None), 100)
-        self.assertEqual(pcs_gpio.fan_duty_for_temperature(39), 40)
+        self.assertEqual(pcs_gpio.fan_duty_for_temperature(39), 50)
+        self.assertEqual(pcs_gpio.fan_duty_for_temperature(44, 50), 50)
         self.assertEqual(pcs_gpio.fan_duty_for_temperature(45), 55)
         self.assertEqual(pcs_gpio.fan_duty_for_temperature(55), 70)
         self.assertEqual(pcs_gpio.fan_duty_for_temperature(65), 85)
         self.assertEqual(pcs_gpio.fan_duty_for_temperature(75), 100)
         self.assertEqual(pcs_gpio.fan_duty_for_temperature(44, 55), 55)
-        self.assertEqual(pcs_gpio.fan_duty_for_temperature(42, 55), 40)
+        self.assertEqual(pcs_gpio.fan_duty_for_temperature(42, 55), 50)
 
     def test_temperature_reader_rounds_millidegrees(self):
         with tempfile.TemporaryDirectory() as temp_dir:
